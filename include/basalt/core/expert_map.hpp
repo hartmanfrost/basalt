@@ -28,7 +28,7 @@ inline std::vector<int32_t> expert_map_pairs(int64_t total, int cells) {
 /// The sampled pairs' lookups since the last take().
 class ExpertMapTally {
 public:
-    static constexpr int kCells = 640;
+    static constexpr int kCells = 16384;   // every pair of the models up to this many (the page draws a cell an expert); idx_ is int16
 
     /// Starts counting the sample of n_layers * n_expert pairs (again from zero).
     void open(int n_layers, int n_expert, int cells = kCells) {

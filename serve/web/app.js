@@ -188,13 +188,26 @@ function mapLayout(N, W, H, g = 2) {
   }
   return best || { c: 40, r: Math.ceil(N / 40), w: 8, h: 9.2 };
 }
+// every expert as a cell (a map of more cells than the sample used to hold): the cells span the map's width and the map
+// takes the height they need. A row is a layer when the count divides into rows of 128, 256 or 512 experts
+function fullLayout(N, W, g = 1) {
+  let c = [128, 256, 512].find(k => N % k === 0 && N / k >= 16 && N / k <= 64 && W / (k + .5) - g >= 2.5);
+  if (!c) c = Math.max(8, Math.min(Math.round(Math.sqrt(N * 6)), Math.floor(W / (2.5 + g) - .5)));
+  const w = W / (c + .5) - g;
+  return { c, r: Math.ceil(N / c), w, h: w * 1.1547 };
+}
+const FULL_MAP = 2000;
 function buildMap(N) {
-  const el = $("#exp-map"), W = el.clientWidth, H = el.clientHeight;
+  const el = $("#exp-map"), W = el.clientWidth, full = N > FULL_MAP, g = full ? 1 : 2;
+  const lay = full && W ? fullLayout(N, W, g) : null;
+  const tall = lay ? `${Math.ceil(lay.r * (lay.h * .75 + g * .87) + lay.h * .25)}px` : "";
+  if (el.style.height !== tall) el.style.height = tall;
+  const H = el.clientHeight;
   if (!W || !H) return false;
   const key = `${N}|${W}x${H}`;
   if (key === mapKey) return true;
   mapKey = key;
-  const { c, r, w, h } = mapLayout(N, W, H), g = 2, sx = w + g, sy = h * .75 + g * .87;
+  const { c, r, w, h } = lay || mapLayout(N, W, H), sx = w + g, sy = h * .75 + g * .87;
   const usedW = c * sx + sx / 2 - g, usedH = r * sy + h * .25, ox = (W - usedW) / 2, oy = (H - usedH) / 2;
   const pts = (cx, cy) => [0, 1, 2, 3, 4, 5].map(k => { const a = Math.PI / 3 * k - Math.PI / 2; return `${(cx + Math.cos(a) * h / 2).toFixed(1)},${(cy + Math.sin(a) * h / 2).toFixed(1)}`; }).join(" ");
   let p = "";
