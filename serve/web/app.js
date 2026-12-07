@@ -43,38 +43,42 @@ const busyStats = a => stats(a.map(x => x > 0 ? x : null));     // over the samp
 const STEPS = [10, 20, 50, 100, 120, 150, 160, 200, 250, 300, 400, 500, 600, 800, 1000, 1200, 1500, 2000, 3000, 4000, 5000,
   8000, 10000, 16000, 20000, 32000, 50000];
 const nice = v => STEPS.find(s => s >= v * 1.15) || Math.ceil(v * 1.15 / 10000) * 10000;
-// polyline points in a 0..W x 0..100 box; a null sample breaks the line. `lead`: the oldest SL_LEAD samples sit left
-// of the box, so a chart that scrolls (slideG) can stand up to that many samples to the right without a gap on its left
-function lines(a, y, W = 100, lead = false) {
-  const out = []; let cur = [];
-  const k = lead ? SL_LEAD : 0, span = a.length - 1 - k;
-  a.forEach((v, i) => {
-    if (v == null) { if (cur.length) out.push(cur); cur = []; return; }
-    cur.push(`${((i - k) / span * W).toFixed(2)},${y(v).toFixed(2)}`);
-  });
-  if (cur.length) out.push(cur);
-  return out.map(c => c.length === 1 ? [c[0], c[0].replace(/^-?[\d.]+/, x => String(+x + .01))] : c);
+/* ---- (nyx) charts ----
+   Every line chart is a canvas that lives across the page's redraws (the markup holds only its place, data-ch) and is
+   drawn on every frame of the screen. The history gains a sample a second, but the snapshots that carry it do not come
+   evenly, so nothing here moves when a snapshot comes: the page counts the samples the history really gained (CH.S)
+   and a clock (CH.c, in samples) runs after it at a steady pace, about a sample and a half behind. A chart draws its
+   samples against that clock, so the newest one is always still off the right edge and slides in. The pace follows
+   the measured sample period and is corrected by a few percent at most, slowly: it never pulses. The vertical scale
+   eases to a new range instead of switching. */
+const CH_LEAD = 3;      // samples a chart holds beyond its box: how far the clock may fall behind the history
+const CH_LAG = 1.5;     // samples the clock keeps behind the history right after a new one
+const CH = { reg: new Map(), pre: "", n: 0, raf: 0, S: 0, c: 0, t: 0, dt: 0, per: 1, lag: CH_LAG, prev: null, at: 0, col: new Map(), still: false };
+const chSized = new WeakMap();
+const chRO = new ResizeObserver(es => {
+  for (const e of es) {
+    const c = chSized.get(e.target);
+    if (!c) continue;
+    const dpr = window.devicePixelRatio || 1, w = Math.round(e.contentRect.width * dpr), h = Math.round(e.contentRect.height * dpr);
+    if (w !== c.w || h !== c.h) { c.w = w; c.h = h; c.dpr = dpr; c.cv.width = Math.max(1, w); c.cv.height = Math.max(1, h); if (w && h) chartDraw(c); }
+  }
+});
+// a colour as the canvas takes it: a custom property is looked up once
+function chColor(v) {
+  if (!v.startsWith("var(")) return v;
+  let c = CH.col.get(v);
+  if (!c) { c = getComputedStyle(document.documentElement).getPropertyValue(v.slice(4, -1)).trim() || "#9AA4AD"; CH.col.set(v, c); }
+  return c;
 }
-const poly = (pts, attrs) => `<polyline points="${pts.join(" ")}" fill="none" vector-effect="non-scaling-stroke" stroke-linejoin="round" ${attrs}/>`;
-const area = (pts, fill) => `<polygon points="${pts[0].split(",")[0]},100 ${pts.join(" ")} ${pts[pts.length - 1].split(",")[0]},100" fill="${fill}"/>`;
-const baseLine = `<line x1="0" y1="100" x2="100" y2="100" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
-let gid = 0;
-// (nyx) smooth charts: a chart's lines sit in a group that scrolls left at a steady pace, moved every frame.
-// The history gains a sample a second, but the snapshots that carry it do not come evenly while the engine works: some
-// come between two samples (no new sample), some right after another. So the page counts how many samples the history
-// really moved by (comparing it with the last one), keeps the chart that many samples to the right (SL.off) so nothing
-// jumps, and lets SL.off run down at about a sample a second, a little faster when it is behind, slower when ahead.
-const SL_LEAD = 3;      // samples kept left of the box: the furthest right a chart may stand
-const slideG = (a, inner) => `<g class="sl" data-n="${a.length}">${inner}</g>`;
-const SL = { off: 0, prev: null, raf: 0, t: 0, els: [], per: 1, at: 0, v: 1 };
-// the series the shift is read from: ones that move every second on a working machine
-function slideKey(h) {
+// the series the history's movement is read from: ones that change every second on a working machine
+function chKey(h) {
   const g = (h.gpus || [])[0] || {};
   return [h.tok_s, h.prefill_tok_s_mean, g.power, g.util, g.temp, g.mem_used].filter(Array.isArray);
 }
-function slideShift(prev, cur) {
+// by how many samples `cur` is `prev` moved on (0: the same history); -1: not the same history
+function chShift(prev, cur) {
   if (!prev || prev.length !== cur.length || !cur.length) return -1;
-  for (let k = 0; k <= SL_LEAD; k++) {
+  for (let k = 0; k <= CH_LEAD; k++) {
     let same = true;
     for (let j = 0; j < cur.length && same; j++) {
       const a = prev[j], b = cur[j];
@@ -85,38 +89,105 @@ function slideShift(prev, cur) {
   }
   return -1;
 }
-// a new snapshot: how far its history moved
-function slideData(hist) {
-  const cur = slideKey(hist || {}), k = slideShift(SL.prev, cur);
-  SL.prev = cur.map(a => a.slice());
-  if (k < 0) { SL.off = 0; SL.at = 0; return; }
+function chartClock(now) {
+  CH.dt = clamp((now - CH.t) / 1000, 0, .25); CH.t = now;
+  const v = (1 + clamp(.08 * (CH.lag - CH_LAG), -.05, .05)) / CH.per;
+  CH.c = CH.still ? CH.S : clamp(CH.c + v * CH.dt, CH.S - CH_LEAD, CH.S);
+}
+// a new snapshot: count the samples its history gained
+function chartSync(hist) {
+  const cur = chKey(hist || {}), k = chShift(CH.prev, cur), now = performance.now();
+  CH.prev = cur.map(a => a.slice());
+  CH.still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (k < 0) { CH.S += 1000; CH.c = CH.S - CH_LAG; CH.at = 0; CH.lag = CH_LAG; CH.t = now; return; }   // another history: start over
   if (!k) return;
-  // The scroll runs at one steady speed between shifts: a sample per measured shift period, nudged a little so the
-  // offset right after a shift settles at 1.5 samples (room for a shift that comes half a second early or late).
-  // A speed that followed the offset itself pulsed once a second, which showed on the busy hardware lines.
-  const now = performance.now();
-  if (SL.at && now - SL.at < 3000 * k) SL.per += .2 * (clamp((now - SL.at) / 1000 / k, .5, 2) - SL.per);
-  SL.at = now;
-  SL.off = Math.min(SL.off + k, SL_LEAD);
-  SL.v = clamp(1 + .25 * (SL.off - 1.5), .75, 2) / SL.per;
+  if (CH.at && now - CH.at < 3000 * k) CH.per += .05 * (clamp((now - CH.at) / 1000 / k, .8, 1.25) - CH.per);
+  CH.at = now;
+  chartClock(now);
+  CH.S += k;
+  CH.lag += .1 * (CH.S - CH.c - CH.lag);
 }
-function slidePlace() {
-  for (const g of SL.els) g.setAttribute("transform", `translate(${(SL.off * 100 / (+g.dataset.n - 1 - SL_LEAD)).toFixed(3)} 0)`);
+// the charts of a part of the page are numbered in the order they are asked for: `pre` names the part
+function chartBegin(pre) { CH.pre = pre; CH.n = 0; }
+// A chart's place in the markup, and its data and looks for the frames to come.
+//   a: the samples, oldest first, null where there is none; o.lo, o.hi: the values at the bottom and the top;
+//   o.b, o.span: the bottom margin and the height the range takes, in percent of the box; o.edge: keep the line a
+//   percent off the top and the bottom; o.stroke, o.w: the line; o.fill: one colour, or [top, bottom];
+//   o.limit: a dashed line along the top; o.ticks, o.tmax: faint bars from the bottom, a sample each
+function chart(cls, a, o) {
+  const key = `${CH.pre}:${CH.n++}`;
+  let c = CH.reg.get(key);
+  if (!c) {
+    const cv = document.createElement("canvas");
+    cv.setAttribute("aria-hidden", "true");
+    c = { cv, g: cv.getContext("2d"), w: 0, h: 0, dpr: 1, lo: o.lo, hi: o.hi };
+    CH.reg.set(key, c); chSized.set(cv, c); chRO.observe(cv);
+  }
+  c.a = a; c.o = o; c.S = CH.S;
+  return `<div class="${cls}" data-ch="${key}"></div>`;
 }
-function slideFrame(ts) {
-  SL.raf = 0;
-  const dt = clamp((ts - SL.t) / 1000, 0, .1);
-  SL.t = ts;
-  SL.off = Math.max(0, SL.off - SL.v * dt);
-  slidePlace();
-  if (SL.off > 0 && SL.els.length) SL.raf = requestAnimationFrame(slideFrame);
+// after a redraw: every chart's canvas into its place; a chart with no place left is dropped
+function chartMount() {
+  for (const el of document.querySelectorAll("[data-ch]")) {
+    const c = CH.reg.get(el.dataset.ch);
+    if (c && c.cv.parentNode !== el) el.appendChild(c.cv);
+  }
+  for (const [key, c] of CH.reg) if (!c.cv.isConnected) { chRO.unobserve(c.cv); CH.reg.delete(key); }
+  if (CH.reg.size && !CH.raf) { CH.t = performance.now(); CH.raf = requestAnimationFrame(chartFrame); }
 }
-// after every redraw: the charts now on the page, each put where the scroll is
-function slideCharts() {
-  SL.els = [...document.querySelectorAll("g.sl")].filter(g => +g.dataset.n > SL_LEAD + 1);
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) SL.off = 0;
-  slidePlace();
-  if (!SL.raf && SL.off > 0 && SL.els.length) { SL.t = performance.now(); SL.raf = requestAnimationFrame(slideFrame); }
+function chartFrame(now) {
+  CH.raf = 0;
+  chartClock(now);
+  for (const c of CH.reg.values()) if (c.w && c.h && c.cv.isConnected) chartDraw(c);
+  if (CH.reg.size) CH.raf = requestAnimationFrame(chartFrame);
+}
+function chartDraw(c) {
+  const { g, w, h, a, o, dpr } = c, n = a.length;
+  if (!n) return;
+  // the scale eases to its new range
+  const e = CH.still ? 1 : 1 - Math.exp(-CH.dt / .22);
+  c.lo += (o.lo - c.lo) * e; c.hi += (o.hi - c.hi) * e;
+  if (Math.abs(o.hi - c.hi) < 1e-3 * Math.abs(o.hi - o.lo)) c.hi = o.hi;
+  if (Math.abs(o.lo - c.lo) < 1e-3 * Math.abs(o.hi - o.lo)) c.lo = o.lo;
+  const lo = c.lo, range = c.hi - c.lo || 1, b = o.b || 0, span = o.span || 100, m = o.edge ? 1 : 0;
+  const step = w / Math.max(1, n - 1 - CH_LEAD), x0 = w - (CH.c - (c.S - (n - 1))) * step;
+  const Y = v => clamp(100 - b - clamp((v - lo) / range, 0, 1) * span, m, 100 - m) / 100 * h;
+  g.clearRect(0, 0, w, h);
+  if (o.ticks) {
+    g.fillStyle = chColor("var(--basalt-500)");
+    const tw = Math.max(1, Math.round(dpr));
+    for (let i = 0; i < o.ticks.length; i++) {
+      const v = o.ticks[i];
+      if (v == null) continue;
+      const th = v / (o.tmax || 1) * .22 * h;
+      g.fillRect(x0 + i * step - tw / 2, h - th, tw, th);
+    }
+  }
+  let fill = null;
+  if (Array.isArray(o.fill)) { fill = g.createLinearGradient(0, 0, 0, h); fill.addColorStop(0, o.fill[0]); fill.addColorStop(1, o.fill[1]); }
+  else if (o.fill) fill = o.fill;
+  g.lineWidth = (o.w || 1.5) * dpr; g.lineJoin = "round"; g.lineCap = "round"; g.strokeStyle = chColor(o.stroke);
+  for (let i = 0; i < n;) {
+    if (a[i] == null) { i++; continue; }
+    let j = i;
+    while (j + 1 < n && a[j + 1] != null) j++;
+    if (x0 + j * step >= -step && x0 + i * step <= w + step) {   // a run of samples in sight
+      g.beginPath();
+      g.moveTo(x0 + i * step, Y(a[i]));
+      for (let q = i + 1; q <= j; q++) g.lineTo(x0 + q * step, Y(a[q]));
+      if (j === i) g.lineTo(x0 + i * step + .5, Y(a[i]));
+      g.stroke();
+      if (fill) { g.lineTo(x0 + j * step, h); g.lineTo(x0 + i * step, h); g.closePath(); g.fillStyle = fill; g.fill(); }
+    }
+    i = j + 1;
+  }
+  g.fillStyle = chColor("var(--line)");
+  g.fillRect(0, h - Math.max(1, Math.round(dpr * .5)), w, Math.max(1, Math.round(dpr * .5)));
+  if (o.limit) {
+    g.strokeStyle = chColor("var(--basalt-500)"); g.lineWidth = Math.max(1, dpr); g.setLineDash([2 * dpr, 3 * dpr]);
+    g.beginPath(); g.moveTo(0, h * .01 + g.lineWidth / 2); g.lineTo(w, h * .01 + g.lineWidth / 2); g.stroke();
+    g.setLineDash([]);
+  }
 }
 // (nyx) a figure that runs to its new value instead of switching: el holds <span class="n"></span> and its unit
 const tweens = new WeakMap();
@@ -143,26 +214,18 @@ function tweenNum(el, v, show, unit) {
 }
 // a hardware chart: filled line between lo and hi; `limit` draws a dashed line at the top
 function sbChart(a, lo, hi, accent, limit) {
-  const id = `sbg${++gid}`, tint = accent ? "255,122,61" : "154,164,173";
-  const segs = lines(a, v => clamp(100 - (v - lo) / (hi - lo) * 100, 1, 99), 100, true);
-  return `<div class="sb-ch"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1">`
-    + `<stop offset="0" stop-color="rgba(${tint},.16)"/><stop offset="1" stop-color="rgba(${tint},.02)"/></linearGradient></defs>${baseLine}`
-    + (limit ? `<line x1="0" y1="1" x2="100" y2="1" stroke="var(--basalt-500)" stroke-width="1" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>` : "")
-    + slideG(a, segs.map(p => area(p, `url(#${id})`) + poly(p, `stroke="${accent ? "var(--accent)" : "var(--fg-2)"}" stroke-width="1.5"`)).join(""))
-    + `</svg></div>`;
+  const tint = accent ? "255,122,61" : "154,164,173";
+  return chart("sb-ch", a, { lo, hi, edge: true, stroke: accent ? "var(--accent)" : "var(--fg-2)", w: 1.5,
+    fill: [`rgba(${tint},.16)`, `rgba(${tint},.02)`], limit });
 }
 function spark(a, max) {
-  const segs = lines(a, v => 100 - Math.min(v, max) / max * 96 - 2, 100, true);
-  return `<div class="spark"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${baseLine}`
-    + slideG(a, segs.map(p => area(p, "rgba(154,164,173,.08)") + poly(p, `stroke="var(--fg-2)" stroke-width="1.4"`)).join("")) + `</svg></div>`;
+  return chart("spark", a, { lo: 0, hi: max, b: 2, span: 96, stroke: "var(--fg-2)", w: 1.4, fill: "rgba(154,164,173,.08)" });
 }
 // a hero chart: one 60 s line with its fill, and the top of the axis as the only tick
 // `shown`: the number above the chart, so an idle chart's axis is not smaller than its headline
 function miniChart(a, color, fill, shown) {
   const max = nice(Math.max(40, num(shown) ? shown : 0, ...a.filter(num)));
-  const y = v => 100 - 3 - Math.min(v, max) / max * 90;
-  return `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${baseLine}`
-    + slideG(a, lines(a, y, 100, true).map(p => area(p, fill) + poly(p, `stroke="${color}" stroke-width="1.6"`)).join("")) + `</svg><span class="tk">${tick(max)}</span>`;
+  return chart("cv", a, { lo: 0, hi: max, b: 3, span: 90, stroke: color, w: 1.6, fill }) + `<span class="tk">${tick(max)}</span>`;
 }
 
 /* ---- top bar ---- */
@@ -704,12 +767,9 @@ function cellBlock(parts) {
 // the one chart that spans a card: the slot's decode rate over 60 s; tokens accepted per window as faint ticks under it (PENDING)
 function slotStrip(s, series, max) {
   const A = tail(s.accept_hist || []).map(v => v > 0 ? v : null), amax = Math.max(1, ...A.filter(num));
-  const y = v => 100 - 6 - Math.min(v, max) / max * 90;
-  const ticks = A.map((v, i) => v == null ? "" : `<line x1="${((i - SL_LEAD) / (A.length - 1 - SL_LEAD) * 100).toFixed(2)}" x2="${((i - SL_LEAD) / (A.length - 1 - SL_LEAD) * 100).toFixed(2)}" y1="100" y2="${(100 - v / amax * 22).toFixed(1)}" stroke="var(--basalt-500)" stroke-width="1" vector-effect="non-scaling-stroke"/>`).join("");
-  const run = s.is_processing, line = lines(series, y, 100, true).map(p => poly(p, `stroke="${run ? "var(--accent)" : "var(--fg-3)"}" stroke-width="1.4"`)).join("");
   const a = stats(A);
   return `<div class="strip"><div class="sh"><span>Decode · last 60 s · ${tick(max)} max</span><span>${a ? `${a.avg.toFixed(2)} tok / window` : ""}</span></div>`
-    + `<div class="sc"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${baseLine}${slideG(A, ticks)}${slideG(series, line)}</svg></div></div>`;
+    + chart("sc", series, { lo: 0, hi: max, b: 6, span: 90, stroke: s.is_processing ? "var(--accent)" : "var(--fg-3)", w: 1.4, ticks: A, tmax: amax }) + `</div>`;
 }
 function slotCard(s, series, reqs, max, size, want) {
   const run = s.is_processing, X = slotSections(s, series, reqs, size), gap = "<section></section>";
@@ -903,7 +963,6 @@ function gpuFoot(g) {
   return [num(sm) ? `${fmt(sm)} MHz` : "", num(h2d) ? `${h2d} GB/s` : "", num(held) ? big(held) : ""].filter(Boolean).join(" · ");
 }
 function drawHw(hw, st, hist, eng) {
-  gid = 0;
   const G = hw.gpus || [], H = Object.fromEntries((hist.gpus || []).map(x => [x.index, x]));
   const named = Object.fromEntries((st.gpus || []).map(g => [g.index, shortGpu(g.name)]));
   const title = g => `GPU ${g.index} · ${named[g.index] || "GPU"}`;
@@ -1120,14 +1179,16 @@ function draw() {
   $("#none").hidden = !none;
   if (none && !$("#ss")) html($("#none"), `<canvas id="ss" aria-hidden="true"></canvas>`);
   saver(none);
+  chartBegin("hero");
   drawHero(live, hist, reqs, M.best || {}, slots, total);
   if (!none) drawExperts(eng, reqs[0], Math.max(0, ((M.hardware || {}).gpus || []).length - 1));
   drawTabs(live, reqs, slots, total, (M.hardware || {}).gpus || []);
   // only the open pane is drawn; the others are drawn when opened
+  chartBegin(tab);
   if (tab === "req") drawReq(live, reqs, total);
   else if (tab === "slots") drawSlots(slots, slots.map((_, k) => tail((hist.slot_tok_s || [])[k])), reqs, total);
   else if (tab === "hw") drawHw(M.hardware || {}, M.hardware_static || {}, hist, eng);
-  slideCharts();
+  chartMount();
 }
 
 /* ---- logs: a level class per line, a warning count, the footer ticker, a filter ---- */
@@ -1217,7 +1278,7 @@ function stream(path, receive, status) {
   return connect;
 }
 const connectState = stream(() => "api/state/stream", data => {
-  M = data; slideData(M.history); settle(M.models || [], true); $("#auth").hidden = true; draw();
+  M = data; chartSync(M.history); settle(M.models || [], true); $("#auth").hidden = true; draw();
 }, state => {
   if (state === "locked" || state === "offline") {
     $("#auth").hidden = state !== "locked"; M = null;
