@@ -66,7 +66,7 @@ let gid = 0;
 // jumps, and lets SL.off run down at about a sample a second, a little faster when it is behind, slower when ahead.
 const SL_LEAD = 3;      // samples kept left of the box: the furthest right a chart may stand
 const slideG = (a, inner) => `<g class="sl" data-n="${a.length}">${inner}</g>`;
-const SL = { off: 0, prev: null, raf: 0, t: 0, els: [] };
+const SL = { off: 0, prev: null, raf: 0, t: 0, els: [], per: 1, at: 0, v: 1 };
 // the series the shift is read from: ones that move every second on a working machine
 function slideKey(h) {
   const g = (h.gpus || [])[0] || {};
@@ -89,7 +89,16 @@ function slideShift(prev, cur) {
 function slideData(hist) {
   const cur = slideKey(hist || {}), k = slideShift(SL.prev, cur);
   SL.prev = cur.map(a => a.slice());
-  SL.off = k < 0 ? 0 : Math.min(SL.off + k, SL_LEAD);
+  if (k < 0) { SL.off = 0; SL.at = 0; return; }
+  if (!k) return;
+  // The scroll runs at one steady speed between shifts: a sample per measured shift period, nudged a little so the
+  // offset right after a shift settles at 1.5 samples (room for a shift that comes half a second early or late).
+  // A speed that followed the offset itself pulsed once a second, which showed on the busy hardware lines.
+  const now = performance.now();
+  if (SL.at && now - SL.at < 3000 * k) SL.per += .2 * (clamp((now - SL.at) / 1000 / k, .5, 2) - SL.per);
+  SL.at = now;
+  SL.off = Math.min(SL.off + k, SL_LEAD);
+  SL.v = clamp(1 + .25 * (SL.off - 1.5), .75, 2) / SL.per;
 }
 function slidePlace() {
   for (const g of SL.els) g.setAttribute("transform", `translate(${(SL.off * 100 / (+g.dataset.n - 1 - SL_LEAD)).toFixed(3)} 0)`);
@@ -98,7 +107,7 @@ function slideFrame(ts) {
   SL.raf = 0;
   const dt = clamp((ts - SL.t) / 1000, 0, .1);
   SL.t = ts;
-  SL.off = Math.max(0, SL.off - clamp(1 + .4 * (SL.off - 1), .3, 3) * dt);
+  SL.off = Math.max(0, SL.off - SL.v * dt);
   slidePlace();
   if (SL.off > 0 && SL.els.length) SL.raf = requestAnimationFrame(slideFrame);
 }
