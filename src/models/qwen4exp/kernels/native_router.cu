@@ -119,7 +119,7 @@ __global__ void route_plan(const float* __restrict__ logits, int32_t* __restrict
                                  threadIdx.x);
     __syncthreads();   // the ids the block wrote, read back by other threads of the block
     resident_plan_block((int) (threadIdx.y * blockDim.x + threadIdx.x), ids, n_tok * KT, KT, p.res, p.n_expert,
-                        p.cache_base, p.slot_off, p.blob, p.plan, p.capx, nullptr, 0, p.plan_err);
+                        p.cache_base, p.slot_off, p.blob, p.plan, p.capx, nullptr, 0, p.plan_err, p.map);
 }
 // One token: route_plan's output for n_tok == 1 from one warp. The picks are distinct experts, so every expert has one entry
 // and one group: entry j is group j (pointer of its slot, start j), dst j, token 0; the same bits as resident_plan_block's
@@ -155,6 +155,7 @@ __global__ void route_plan1(const float* __restrict__ logits, int32_t* __restric
         start[lane] = lane;
         dst[lane] = lane;
         tok[lane] = 0;
+        if (p.map != nullptr) atomicAdd(p.map + expert, 1u);   // the expert map's counts
     }
     if (lane == 0) {
         start[KT] = KT;
@@ -218,6 +219,7 @@ __global__ void route_plan_few(const float* __restrict__ logits, int32_t* __rest
         const int at = ent + __popc(same & ((1u << lane) - 1u));
         dst[at] = lane;
         tok[at] = lane / KT;
+        if (p.map != nullptr) atomicAdd(p.map + x, 1u);   // the expert map's counts
     }
     if (lane == 0) {
         const int groups = __popc(firsts);

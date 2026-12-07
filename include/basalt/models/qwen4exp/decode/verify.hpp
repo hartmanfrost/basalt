@@ -393,6 +393,9 @@ public:
     void set_staged_link(double gbps);
     /// The last batch window's staged-copy stamps (ns, two a layer: start, end; 0: no copy that layer); false before any.
     bool link_stamps(std::vector<unsigned long long>& out);
+    /// The zero-doorbell graph's lookup counts since init, [n_layers * n_expert] (the expert map: the device plans
+    /// those windows, so the host tier never sees their lookups); false when this verifier keeps none.
+    bool map_counts(std::vector<uint32_t>& out);
 
     // ---- PIPELINED WINDOWS (a layer split of two stages with two chains of verifiers over the same sessions, A and B).
     // Window A runs; once its stage 0 is done, stage 0 commits A as if every row were kept (the state it reaches when the
@@ -613,6 +616,7 @@ private:
     bool device_plan_ = false;   // resident-only layers planned on the device
     uint32_t* skip_ = nullptr;   // per group, the ring whose plan the device built (0: the host's)
     unsigned long long* slot_off_d_ = nullptr;   // the slot offsets on the device
+    uint32_t* map_counts_ = nullptr;             // [n_layers * n_expert] lookups the device-planned windows counted (expert map)
     int64_t lb_ = 0, le_ = -1;           ///< set_stage: the layers this verifier runs (-1: to the last)
     const float* hand_in_ = nullptr;
     float* hand_out_ = nullptr;

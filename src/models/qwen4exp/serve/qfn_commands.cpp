@@ -55,6 +55,24 @@ bool QfnEngine::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vec
                                                                                  : basalt::core::ExpertHome::File));
     }
     m.take(routed);
+    // the zero-doorbell graph plans its windows on the device, so the host tier above never counted their lookups:
+    // add what each verifier's device table gained since the last line
+    basalt::core::Verifier* vers[3] = {&ver, &ver_b, &ver_same};
+    std::vector<uint32_t> now;
+    for (int i = 0; i < 3; ++i) {
+        if (!vers[i]->map_counts(now)) continue;
+        std::vector<uint32_t>& seen = map_seen[i];
+        if (seen.size() != now.size()) seen.assign(now.size(), 0);
+        size_t c = 0;
+        for (const int32_t p : m.pairs()) {
+            if ((size_t) p < now.size() && c < routed.size()) {
+                const uint32_t a = now[(size_t) p], b = seen[(size_t) p];
+                routed[c] += a >= b ? a - b : a;   // a table that started again counts from zero
+            }
+            ++c;
+        }
+        seen.swap(now);
+    }
     return true;
 }
 

@@ -21,7 +21,8 @@ __device__ __forceinline__ void resident_plan_block(int tid, const int32_t* __re
                                                     const int32_t* __restrict__ res, int n_expert,
                                                     const uint8_t* cache_base, const unsigned long long* slot_off,
                                                     long long blob, int32_t* __restrict__ pl, long long capx,
-                                                    uint32_t* skip, uint32_t ring, volatile uint32_t* plan_err) {
+                                                    uint32_t* skip, uint32_t ring, volatile uint32_t* plan_err,
+                                                    uint32_t* map = nullptr) {
     __shared__ int32_t s_ids[kResidentPlanEntries];
     __shared__ uint16_t s_rank[kResidentPlanEntries];   // an entry's place among its expert's entries
     __shared__ int32_t s_cnt[kResidentPlanExperts];
@@ -69,6 +70,8 @@ __device__ __forceinline__ void resident_plan_block(int tid, const int32_t* __re
     __syncthreads();
     const int e = tid;
     const int cnt = e < n_expert ? s_cnt[e] : 0;
+    // the expert map's counts: the window's lookups of expert e in this layer (the host reads the table between windows)
+    if (map != nullptr && cnt > 0) atomicAdd(map + e, (uint32_t) cnt);
 
     int32_t* counts = pl;
     int32_t* start = pl + 4;

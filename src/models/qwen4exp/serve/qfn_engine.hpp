@@ -252,6 +252,8 @@ private:
     SplitDrive split_drive{};
     SplitDrive split_drive_b{};
     basalt::core::Verifier ver_b{};   // pipelined windows: the second chain over the same sessions (stage 0)
+    // the expert map: each verifier's device-planned lookup counts at the last XMAP line (Verifier::map_counts)
+    std::vector<uint32_t> map_seen[3]{};
     void* pair_snap{};
     std::vector<float*> hand_hosts{};
     float* hb_host{};

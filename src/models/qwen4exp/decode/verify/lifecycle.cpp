@@ -110,6 +110,7 @@ Verifier::~Verifier() {
     if (link_st_) cudaFree(link_st_);
     if (skip_) cudaFree(skip_);
     if (slot_off_d_) cudaFree(slot_off_d_);
+    if (map_counts_) cudaFree(map_counts_);
     if (arena_) cudaFree(arena_);
     void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_seq_, h_flag_, h_ymiss_, h_pend_,
                      h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_};
@@ -408,6 +409,14 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
                              cudaMemcpyHostToDevice) == cudaSuccess;
         }
         if (!ok2) { cudaGetLastError(); all_resident_ = false; device_plan_ = false; }
+        // the expert map's counts: optional, the windows run without them
+        const size_t map_bytes = (size_t) g.n_layers * (size_t) g.n_expert * sizeof(uint32_t);
+        if (all_resident_ && map_bytes > 0 &&
+            (cudaMalloc((void**) &map_counts_, map_bytes) != cudaSuccess || cudaMemset(map_counts_, 0, map_bytes) != cudaSuccess)) {
+            cudaGetLastError();
+            if (map_counts_) cudaFree(map_counts_);
+            map_counts_ = nullptr;
+        }
     }
     if (!dm_init(err)) return false;
     basalt::log::info("basalt verify", "window up to %d tokens, %.1f MiB of device buffers%s", max_t,

@@ -74,6 +74,13 @@ bool Verifier::link_stamps(std::vector<unsigned long long>& out) {
     return cudaMemcpy(out.data(), link_st_, out.size() * 8, cudaMemcpyDeviceToHost) == cudaSuccess;
 }
 
+bool Verifier::map_counts(std::vector<uint32_t>& out) {
+    if (map_counts_ == nullptr || g_ == nullptr) return false;
+    out.assign((size_t) g_->n_layers * (size_t) g_->n_expert, 0);
+    const OnDevice on_device(device_);
+    return basalt::core::device_copy(out.data(), map_counts_, out.size() * sizeof(uint32_t), cudaMemcpyDeviceToHost) == cudaSuccess;
+}
+
 bool Verifier::dm_init(std::string& err) {
     using namespace basalt::kernels;
     const ModelGeometry& g = *g_;

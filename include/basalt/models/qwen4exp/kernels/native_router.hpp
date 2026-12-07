@@ -29,6 +29,7 @@ struct ResidentPlanArgs {
     int32_t* plan = nullptr;
     long long capx = 0;
     uint32_t* plan_err = nullptr;
+    uint32_t* map = nullptr;        ///< the layer's lookup counts [n_expert] for the expert map (device memory), or null
 };
 /// native_router_multi followed by resident_plan over its n_tok * k entries, in one launch with the same outputs
 /// (n_tok * k at most kRoutePlanMax).
