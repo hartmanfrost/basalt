@@ -406,10 +406,10 @@ function buildMap(N) {
 // shader): painting ten thousand paths a frame on a 2D canvas takes longer than a frame and the page stutters while the
 // engine works.  Without WebGL 2 the 2D canvas stays, in 32 brightness steps so that few cells are painted a frame.
 const CM = { N: 0, g: null, gl: null, R: 0, xy: null, lvl: null, tgt: null, tier: null, miss: null, q: null, kind: null, col: [], rgb: [], bg: "", accent: "", raf: 0, t: 0, dirty: false };
-// The fade follows how lit the whole map is: the mean brightness of all cells, 0 (dark) to 1 (every cell white), takes
+// The fade follows how lit the whole map is: the mean brightness of all cells, 0 (dark) to MAP_FADE_FULL (counted as a full map), takes
 // the time constant from MAP_FADE_MAX_S down to MAP_FADE_MIN_S, so a few lookups linger long enough to be seen and a
 // busy map does not smear into a solid field. The constant itself is eased (MAP_FADE_EASE_S), or it would flicker.
-const MAP_FADE_MAX_S = 1.5, MAP_FADE_MIN_S = .1, MAP_FADE_EASE_S = .25;
+const MAP_FADE_MAX_S = 1.5, MAP_FADE_MIN_S = .1, MAP_FADE_EASE_S = .25, MAP_FADE_FULL = .4;
 const MAP_RISE_S = .09, MAP_DIM = .09, MAP_STEPS_2D = 32;
 // a custom property's colour as [r, g, b] (0..255), whatever notation the stylesheet uses
 function cssRgb(name) {
@@ -487,7 +487,7 @@ function mapFrame(ts) {
   if ((!CM.g && !CM.gl) || !CM.N) return;
   const dt = clamp((ts - CM.t) / 1000 || .016, 0, .25);
   CM.t = ts;
-  const want = MAP_FADE_MAX_S + (MAP_FADE_MIN_S - MAP_FADE_MAX_S) * clamp(CM.fill || 0, 0, 1);
+  const want = MAP_FADE_MAX_S + (MAP_FADE_MIN_S - MAP_FADE_MAX_S) * clamp((CM.fill || 0) / MAP_FADE_FULL, 0, 1);
   CM.fade = CM.fade ? CM.fade + (want - CM.fade) * (1 - Math.exp(-dt / MAP_FADE_EASE_S)) : want;
   const up = 1 - Math.exp(-dt / MAP_RISE_S), dn = Math.exp(-dt / CM.fade), gl = CM.gl;
   let busy = false, moved = CM.dirty, lit = 0;
