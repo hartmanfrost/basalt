@@ -406,7 +406,7 @@ function buildMap(N) {
 // shader): painting ten thousand paths a frame on a 2D canvas takes longer than a frame and the page stutters while the
 // engine works.  Without WebGL 2 the 2D canvas stays, in 32 brightness steps so that few cells are painted a frame.
 const CM = { N: 0, g: null, gl: null, R: 0, xy: null, lvl: null, tgt: null, tier: null, miss: null, q: null, kind: null, col: [], rgb: [], bg: "", accent: "", raf: 0, t: 0, dirty: false };
-const MAP_RISE_S = .09, MAP_FADE_S = .3, MAP_DIM = .09, MAP_STEPS_2D = 32;
+const MAP_RISE_S = .09, MAP_FADE_S = .15, MAP_DIM = .09, MAP_STEPS_2D = 32;
 // a custom property's colour as [r, g, b] (0..255), whatever notation the stylesheet uses
 function cssRgb(name) {
   const probe = document.createElement("i");
