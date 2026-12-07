@@ -558,7 +558,13 @@ bool PleTable::collect(float* out2560, std::string& err) {
 
 namespace {
 // A few persistent helper threads that split a batch gather's rows (the rows are independent pure reads and decodes,
-// so any split gives the same bytes).  The caller works too and waits on a counter; the threads sleep between calls.
+// so any split gives the same bytes).  The caller works too; the threads sleep between calls.
+//
+// A call owns its job until every helper that took it has left it: a helper counts itself in (`busy`) under the
+// mutex while the job is still published, and run() withdraws the job and waits for `busy` to reach zero before it
+// returns.  Without that, a helper that woke late kept the previous call's context (a dead stack frame) and its chunk
+// count, and claimed chunks of the NEXT call with them - a wild read (the SIGSEGV "in reading the prompt (batched)"
+// under eight busy slots) or, worse, a chunk of the next call counted as done and never gathered.
 struct GatherPool {
     static constexpr int kHelpers = 3;
     std::mutex mu;
@@ -567,7 +573,9 @@ struct GatherPool {
     const void* fn_ctx = nullptr;
     void (*fn)(const void*, size_t) = nullptr;
     size_t n_chunks = 0;
-    std::atomic<size_t> next{0}, done{0};
+    std::atomic<size_t> next{0};
+    int busy = 0;                       // helpers inside the published job (under mu)
+    std::condition_variable idle_cv;
     std::mutex call_mu;
     GatherPool() {
         for (int i = 0; i < kHelpers; ++i)
@@ -582,21 +590,31 @@ struct GatherPool {
                         cv.wait(lk, [&] { return gen != seen; });
                         seen = gen;
                         f = fn; ctx = fn_ctx; n = n_chunks;
+                        if (n == 0) continue;   // the job was withdrawn before this thread woke: nothing to take
+                        ++busy;
                     }
-                    for (size_t c; (c = next.fetch_add(1)) < n;) { f(ctx, c); done.fetch_add(1); }
+                    for (size_t c; (c = next.fetch_add(1)) < n;) f(ctx, c);
+                    {
+                        std::lock_guard<std::mutex> lk(mu);
+                        --busy;
+                    }
+                    idle_cv.notify_all();
                 }
             }).detach();
     }
     void run(void (*f)(const void*, size_t), const void* ctx, size_t n) {
         std::lock_guard<std::mutex> call(call_mu);
-        next = 0; done = 0;
         {
             std::lock_guard<std::mutex> lk(mu);
+            next = 0;
             fn = f; fn_ctx = ctx; n_chunks = n; ++gen;
         }
         cv.notify_all();
-        for (size_t c; (c = next.fetch_add(1)) < n;) { f(ctx, c); done.fetch_add(1); }
-        while (done.load() < n) std::this_thread::yield();
+        for (size_t c; (c = next.fetch_add(1)) < n;) f(ctx, c);
+        // every chunk is claimed now; the ones the helpers claimed are finished when no helper is left in the job
+        std::unique_lock<std::mutex> lk(mu);
+        fn = nullptr; fn_ctx = nullptr; n_chunks = 0;
+        idle_cv.wait(lk, [&] { return busy == 0; });
     }
 };
 GatherPool& gather_pool() { static GatherPool* p = new GatherPool; return *p; }
