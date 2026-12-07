@@ -253,20 +253,29 @@ function buildMap(N) {
   const usedW = c * sx + sx / 2 - g, usedH = r * sy + h * .25, ox = (W - usedW) / 2, oy = (H - usedH) / 2;
   if (full) {   // every expert: a canvas, painted a frame at a time (mapFrame)
     el.classList.remove("eased");
+    if (CM.gl) { const lose = CM.gl.getExtension("WEBGL_lose_context"); if (lose) lose.loseContext(); }   // the old canvas's
     el.innerHTML = `<canvas aria-hidden="true"></canvas>`;
-    const cv = el.firstChild, dpr = Math.min(2, devicePixelRatio || 1), css = getComputedStyle(document.documentElement);
+    const cv = el.firstChild, dpr = Math.min(2, devicePixelRatio || 1);
     cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
-    CM.g = cv.getContext("2d"); CM.g.setTransform(dpr, 0, 0, dpr, 0, 0);
     CM.R = h / 2;
     CM.xy = new Float32Array(N * 2);
     for (let i = 0; i < N; i++) {
       const row = Math.floor(i / c), col = i % c;
       CM.xy[2 * i] = ox + w / 2 + col * sx + (row % 2 ? sx / 2 : 0); CM.xy[2 * i + 1] = oy + h / 2 + row * sy;
     }
-    if (CM.N !== N) { CM.N = N; CM.lvl = new Float32Array(N); CM.tgt = new Float32Array(N); CM.tier = new Uint8Array(N); CM.miss = new Uint8Array(N); CM.q = new Uint16Array(N); }
+    if (CM.N !== N) { CM.N = N; CM.lvl = new Float32Array(N); CM.tgt = new Float32Array(N); CM.tier = new Uint8Array(N); CM.miss = new Uint8Array(N); CM.q = new Uint16Array(N); CM.kind = new Float32Array(N); }
     CM.q.fill(65535);   // every cell is painted again
-    CM.col = ["--t-vram", "--t-peer", "--t-cpu", "--warn"].map(v => css.getPropertyValue(v).trim() || "#C2CAD0");
-    CM.bg = css.getPropertyValue("--bg").trim() || "#0b0e11"; CM.accent = css.getPropertyValue("--accent").trim() || "#FF7A3D";
+    CM.rgb = ["--t-vram", "--t-peer", "--t-cpu", "--warn", "--bg", "--accent"].map(cssRgb);
+    CM.col = CM.rgb.slice(0, 4).map(v => `rgb(${v.join(",")})`);
+    CM.bg = `rgb(${CM.rgb[4].join(",")})`; CM.accent = `rgb(${CM.rgb[5].join(",")})`;
+    CM.gl = null; CM.g = null;
+    if (!mapGl(cv, W, H, dpr)) {   // no WebGL 2: a 2D canvas (a new one: a canvas keeps the context type it was first asked for)
+      el.innerHTML = `<canvas aria-hidden="true"></canvas>`;
+      const c2 = el.firstChild;
+      c2.width = cv.width; c2.height = cv.height;
+      CM.gl = null; CM.g = c2.getContext("2d"); CM.g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    CM.dirty = true;
     mapKick();
     return true;
   }
@@ -282,10 +291,76 @@ function buildMap(N) {
   return true;
 }
 // (nyx) the full map's cells: each has a level between 0 (unused) and 1 that rises to its target within a moment
-// when the expert is looked up and falls back with the time constant MAP_FADE_S once it is not, a frame at a time;
-// only the cells whose level moved are painted
-const CM = { N: 0, g: null, R: 0, xy: null, lvl: null, tgt: null, tier: null, miss: null, q: null, col: [], bg: "", accent: "", raf: 0, t: 0 };
-const MAP_RISE_S = .09, MAP_FADE_S = 2.2, MAP_DIM = .09;
+// when the expert is looked up and falls back with the time constant MAP_FADE_S once it is not, a frame at a time.
+// The cells are drawn by the GPU, all in one call (WebGL 2: an instanced quad a cell, the hexagon cut in the fragment
+// shader): painting ten thousand paths a frame on a 2D canvas takes longer than a frame and the page stutters while the
+// engine works.  Without WebGL 2 the 2D canvas stays, in 32 brightness steps so that few cells are painted a frame.
+const CM = { N: 0, g: null, gl: null, R: 0, xy: null, lvl: null, tgt: null, tier: null, miss: null, q: null, kind: null, col: [], rgb: [], bg: "", accent: "", raf: 0, t: 0, dirty: false };
+const MAP_RISE_S = .09, MAP_FADE_S = 2.2, MAP_DIM = .09, MAP_STEPS_2D = 32;
+// a custom property's colour as [r, g, b] (0..255), whatever notation the stylesheet uses
+function cssRgb(name) {
+  const probe = document.createElement("i");
+  probe.style.cssText = `position:absolute;visibility:hidden;color:var(${name}, #C2CAD0)`;
+  document.body.appendChild(probe);
+  const m = getComputedStyle(probe).color.match(/[\d.]+/g) || [194, 202, 208];
+  probe.remove();
+  return m.slice(0, 3).map(Number);
+}
+const MAP_VS = `#version 300 es
+in vec2 aCorner; in vec2 aPos; in float aLvl; in float aKind;
+uniform vec2 uRes; uniform float uR;
+out vec2 vP; out float vLvl; out float vKind;
+void main() {
+  vP = aCorner * (uR + 1.0); vLvl = aLvl; vKind = aKind;
+  vec2 c = (aPos + vP) / uRes * 2.0 - 1.0;
+  gl_Position = vec4(c.x, -c.y, 0.0, 1.0);
+}`;
+const MAP_FS = `#version 300 es
+precision highp float;   // as the vertex shader: they share uR
+in vec2 vP; in float vLvl; in float vKind;
+uniform float uR; uniform float uDpr; uniform float uDim; uniform vec3 uCol[4]; uniform vec3 uAccent;
+out vec4 o;
+void main() {
+  vec2 p = abs(vP);
+  float d = max(p.x, p.x * 0.5 + p.y * 0.8660254) - uR * 0.8660254;   // to the hexagon's edge, px (pointy top)
+  float cov = clamp(0.5 - d * uDpr, 0.0, 1.0);
+  float tier = mod(vKind, 4.0), miss = step(4.0, vKind);
+  float a = (uDim + (1.0 - uDim) * vLvl) * cov;
+  float ring = miss * cov * clamp(0.5 - (abs(d + 0.9) - 0.6) * uDpr, 0.0, 1.0);   // looked up from RAM: an ember edge
+  o = vec4(mix(uCol[int(tier + 0.5)] * a, uAccent, ring), max(a, ring));
+}`;
+function mapGl(cv, W, H, dpr) {
+  const gl = cv.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, powerPreference: "low-power" });
+  if (!gl) return false;
+  const sh = (type, src) => { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x); if (gl.getShaderParameter(x, gl.COMPILE_STATUS)) return x; console.warn("expert map shader:", gl.getShaderInfoLog(x)); return null; };
+  const vs = sh(gl.VERTEX_SHADER, MAP_VS), fs = sh(gl.FRAGMENT_SHADER, MAP_FS);
+  if (!vs || !fs) return false;
+  const pr = gl.createProgram();
+  gl.attachShader(pr, vs); gl.attachShader(pr, fs); gl.linkProgram(pr);
+  if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) { console.warn("expert map program:", gl.getProgramInfoLog(pr)); return false; }
+  gl.useProgram(pr);
+  const buf = (name, data, size, per, usage) => {
+    const b = gl.createBuffer(), loc = gl.getAttribLocation(pr, name);
+    gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, usage);
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0); gl.vertexAttribDivisor(loc, per);
+    return b;
+  };
+  buf("aCorner", new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), 2, 0, gl.STATIC_DRAW);
+  buf("aPos", CM.xy, 2, 1, gl.STATIC_DRAW);
+  CM.bLvl = buf("aLvl", CM.lvl, 1, 1, gl.DYNAMIC_DRAW);
+  CM.bKind = buf("aKind", CM.kind, 1, 1, gl.DYNAMIC_DRAW);
+  const u = n => gl.getUniformLocation(pr, n);
+  gl.uniform2f(u("uRes"), W, H); gl.uniform1f(u("uR"), CM.R); gl.uniform1f(u("uDpr"), dpr); gl.uniform1f(u("uDim"), MAP_DIM);
+  gl.uniform3fv(u("uCol"), new Float32Array(CM.rgb.slice(0, 4).flat().map(v => v / 255)));
+  gl.uniform3fv(u("uAccent"), new Float32Array(CM.rgb[5].map(v => v / 255)));
+  gl.viewport(0, 0, cv.width, cv.height);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.clearColor(0, 0, 0, 0);
+  cv.addEventListener("webglcontextlost", e => { e.preventDefault(); if (CM.gl === gl) { CM.gl = null; mapKey = ""; } });
+  cv.addEventListener("webglcontextrestored", () => { if (M) draw(); });
+  CM.gl = gl;
+  return true;
+}
 function mapCell(i, l) {
   const g = CM.g, x = CM.xy[2 * i], y = CM.xy[2 * i + 1];
   const hex = R => { g.beginPath(); for (let k = 0; k < 6; k++) { const a = Math.PI / 3 * k - Math.PI / 2, px = x + Math.cos(a) * R, py = y + Math.sin(a) * R; k ? g.lineTo(px, py) : g.moveTo(px, py); } g.closePath(); };
@@ -295,24 +370,38 @@ function mapCell(i, l) {
 }
 function mapFrame(ts) {
   CM.raf = 0;
-  if (!CM.g || !CM.N) return;
+  if ((!CM.g && !CM.gl) || !CM.N) return;
   const dt = clamp((ts - CM.t) / 1000 || .016, 0, .25);
   CM.t = ts;
-  const up = 1 - Math.exp(-dt / MAP_RISE_S), dn = Math.exp(-dt / MAP_FADE_S);
-  let busy = false;
+  const up = 1 - Math.exp(-dt / MAP_RISE_S), dn = Math.exp(-dt / MAP_FADE_S), gl = CM.gl;
+  let busy = false, moved = CM.dirty;
   for (let i = 0; i < CM.N; i++) {
     let l = CM.lvl[i];
     const t = CM.tgt[i];
-    if (l < t) { l += (t - l) * up; if (t - l < .004) l = t; }
-    else if (l > t) { l = t + (l - t) * dn; if (l - t < .004) l = t; }
-    CM.lvl[i] = l;
-    if (l !== t) busy = true;
-    const q = Math.round(l * 250) + CM.tier[i] * 1000 + CM.miss[i] * 8000;
-    if (q !== CM.q[i]) { CM.q[i] = q; mapCell(i, l); }
+    if (l !== t) {
+      if (l < t) { l += (t - l) * up; if (t - l < .004) l = t; }
+      else { l = t + (l - t) * dn; if (l - t < .004) l = t; }
+      CM.lvl[i] = l;
+      moved = true;
+      if (l !== t) busy = true;
+    }
+    if (gl) continue;
+    const q = Math.round(l * MAP_STEPS_2D) + CM.tier[i] * 1000 + CM.miss[i] * 8000;
+    if (q !== CM.q[i]) { CM.q[i] = q; mapCell(i, Math.round(l * MAP_STEPS_2D) / MAP_STEPS_2D); }
   }
+  if (gl && moved) {
+    if (CM.dirty) {
+      for (let i = 0; i < CM.N; i++) CM.kind[i] = CM.tier[i] + 4 * CM.miss[i];
+      gl.bindBuffer(gl.ARRAY_BUFFER, CM.bKind); gl.bufferSubData(gl.ARRAY_BUFFER, 0, CM.kind);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, CM.bLvl); gl.bufferSubData(gl.ARRAY_BUFFER, 0, CM.lvl);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, CM.N);
+  }
+  CM.dirty = false;
   if (busy) CM.raf = requestAnimationFrame(mapFrame);
 }
-// the first frame is painted at once (a new snapshot shows without waiting for the browser's next frame), the rest by frames
+// frames run while any cell's level is moving; a snapshot starts them again, its first frame drawn at once
 function mapKick() { if (!CM.raf) { const now = performance.now(); CM.t = now - 16; mapFrame(now); } }
 // cls[i], op[i]: each cell's class and fill opacity ("" keeps the stylesheet's)
 function paintMap(cls, op) {
@@ -345,9 +434,9 @@ function drawExpertMap(map) {
     if (!buildMap(map.tier.length)) return;
     for (let i = 0; i < CM.N; i++) {
       const v = map.routed[i] || 0, t = map.tier[i];
+      const tier = t >= 0 && t < 4 ? t : 2, miss = v > 0 && t >= 2 ? 1 : 0;
       CM.tgt[i] = v > 0 ? .4 + .6 * Math.sqrt(v / top) : 0;
-      CM.tier[i] = t >= 0 && t < 4 ? t : 2;
-      CM.miss[i] = v > 0 && t >= 2 ? 1 : 0;
+      if (CM.tier[i] !== tier || CM.miss[i] !== miss) { CM.tier[i] = tier; CM.miss[i] = miss; CM.dirty = true; }
     }
     mapKick();
     $("#exp-map").title = `Each cell is one expert: ${fmt(map.tier.length)} of ${fmt(map.total)} shown, in layer order. Colour: where it lives. Brightness: lookups in the last second; an unused cell fades out. Ember edge: looked up from RAM in the last second.`;
