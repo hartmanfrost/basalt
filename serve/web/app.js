@@ -43,11 +43,11 @@ const busyStats = a => stats(a.map(x => x > 0 ? x : null));     // over the samp
 const STEPS = [10, 20, 50, 100, 120, 150, 160, 200, 250, 300, 400, 500, 600, 800, 1000, 1200, 1500, 2000, 3000, 4000, 5000,
   8000, 10000, 16000, 20000, 32000, 50000];
 const nice = v => STEPS.find(s => s >= v * 1.15) || Math.ceil(v * 1.15 / 10000) * 10000;
-// polyline points in a 0..W x 0..100 box; a null sample breaks the line. `lead`: the oldest sample sits one step left
-// of the box, so a chart that slides in from the right (slideG) has no gap at its left edge
+// polyline points in a 0..W x 0..100 box; a null sample breaks the line. `lead`: the oldest SL_LEAD samples sit left
+// of the box, so a chart that scrolls (slideG) can stand up to that many samples to the right without a gap on its left
 function lines(a, y, W = 100, lead = false) {
   const out = []; let cur = [];
-  const k = lead ? 1 : 0, span = a.length - 1 - k;
+  const k = lead ? SL_LEAD : 0, span = a.length - 1 - k;
   a.forEach((v, i) => {
     if (v == null) { if (cur.length) out.push(cur); cur = []; return; }
     cur.push(`${((i - k) / span * W).toFixed(2)},${y(v).toFixed(2)}`);
@@ -59,31 +59,55 @@ const poly = (pts, attrs) => `<polyline points="${pts.join(" ")}" fill="none" ve
 const area = (pts, fill) => `<polygon points="${pts[0].split(",")[0]},100 ${pts.join(" ")} ${pts[pts.length - 1].split(",")[0]},100" fill="${fill}"/>`;
 const baseLine = `<line x1="0" y1="100" x2="100" y2="100" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
 let gid = 0;
-// (nyx) smooth charts: a chart's lines sit in a group that scrolls left at a steady pace. A redrawn chart (a new sample
-// came in on the right) starts where the old one was on screen - one sample further right, plus whatever the old one
-// still had to go - and glides to its place over about the time between snapshots. The snapshots do not come evenly
-// while the engine works, so starting every chart from exactly one sample (as before) made the line jump back or stand.
+// (nyx) smooth charts: a chart's lines sit in a group that scrolls left at a steady pace, moved every frame.
+// The history gains a sample a second, but the snapshots that carry it do not come evenly while the engine works: some
+// come between two samples (no new sample), some right after another. So the page counts how many samples the history
+// really moved by (comparing it with the last one), keeps the chart that many samples to the right (SL.off) so nothing
+// jumps, and lets SL.off run down at about a sample a second, a little faster when it is behind, slower when ahead.
+const SL_LEAD = 3;      // samples kept left of the box: the furthest right a chart may stand
 const slideG = (a, inner) => `<g class="sl" data-n="${a.length}">${inner}</g>`;
-const SL = { t0: 0, dur: 1000, from: 0, avg: 1000, last: 0, snap: false };
-function slideCharts() {
-  const fresh = document.querySelectorAll("g.sl:not([data-on])");
-  const now = performance.now();
-  let rem = SL.t0 ? SL.from * (1 - clamp((now - SL.t0) / SL.dur, 0, 1)) : 0, left = Math.max(0, SL.t0 + SL.dur - now);
-  if (SL.snap && fresh.length) {
-    if (SL.last) SL.avg = clamp(SL.avg * .7 + (now - SL.last) * .3, 300, 3000);
-    const first = !SL.last;
-    SL.last = now;
-    SL.from = rem = first ? 0 : Math.min(rem + 1, 2.5);
-    SL.dur = left = SL.avg * 1.05;   // a little over the gap: the line is still moving when the next sample comes
-    SL.t0 = now;
+const SL = { off: 0, prev: null, raf: 0, t: 0, els: [] };
+// the series the shift is read from: ones that move every second on a working machine
+function slideKey(h) {
+  const g = (h.gpus || [])[0] || {};
+  return [h.tok_s, h.prefill_tok_s_mean, g.power, g.util, g.temp, g.mem_used].filter(Array.isArray);
+}
+function slideShift(prev, cur) {
+  if (!prev || prev.length !== cur.length || !cur.length) return -1;
+  for (let k = 0; k <= SL_LEAD; k++) {
+    let same = true;
+    for (let j = 0; j < cur.length && same; j++) {
+      const a = prev[j], b = cur[j];
+      if (a.length !== b.length) return -1;
+      for (let i = k; i < a.length; i++) if (a[i] !== b[i - k]) { same = false; break; }
+    }
+    if (same) return k;
   }
-  SL.snap = false;
-  fresh.forEach(g => {
-    g.setAttribute("data-on", "");
-    const n = +g.dataset.n;
-    if (rem < .01 || left < 16 || !(n > 2) || !g.animate) return;
-    g.animate([{ transform: `translateX(${(rem * 100 / (n - 2)).toFixed(3)}px)` }, { transform: "translateX(0px)" }], { duration: left, easing: "linear" });
-  });
+  return -1;
+}
+// a new snapshot: how far its history moved
+function slideData(hist) {
+  const cur = slideKey(hist || {}), k = slideShift(SL.prev, cur);
+  SL.prev = cur.map(a => a.slice());
+  SL.off = k < 0 ? 0 : Math.min(SL.off + k, SL_LEAD);
+}
+function slidePlace() {
+  for (const g of SL.els) g.setAttribute("transform", `translate(${(SL.off * 100 / (+g.dataset.n - 1 - SL_LEAD)).toFixed(3)} 0)`);
+}
+function slideFrame(ts) {
+  SL.raf = 0;
+  const dt = clamp((ts - SL.t) / 1000, 0, .1);
+  SL.t = ts;
+  SL.off = Math.max(0, SL.off - clamp(1 + .4 * (SL.off - 1), .3, 3) * dt);
+  slidePlace();
+  if (SL.off > 0 && SL.els.length) SL.raf = requestAnimationFrame(slideFrame);
+}
+// after every redraw: the charts now on the page, each put where the scroll is
+function slideCharts() {
+  SL.els = [...document.querySelectorAll("g.sl")].filter(g => +g.dataset.n > SL_LEAD + 1);
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) SL.off = 0;
+  slidePlace();
+  if (!SL.raf && SL.off > 0 && SL.els.length) { SL.t = performance.now(); SL.raf = requestAnimationFrame(slideFrame); }
 }
 // (nyx) a figure that runs to its new value instead of switching: el holds <span class="n"></span> and its unit
 const tweens = new WeakMap();
@@ -1161,7 +1185,7 @@ function stream(path, receive, status) {
   return connect;
 }
 const connectState = stream(() => "api/state/stream", data => {
-  M = data; SL.snap = true; settle(M.models || [], true); $("#auth").hidden = true; draw();
+  M = data; slideData(M.history); settle(M.models || [], true); $("#auth").hidden = true; draw();
 }, state => {
   if (state === "locked" || state === "offline") {
     $("#auth").hidden = state !== "locked"; M = null;
