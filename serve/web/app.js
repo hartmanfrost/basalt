@@ -243,9 +243,13 @@ function drawSplit(tiers, tip) {
   $("#exp-map").title = tip;
 }
 function drawExpertMap(map) {
-  paintMap(map.tier.map((t, i) => `${TIERS[t] || "t2"}${map.routed[i] > 0 && t >= 2 ? " miss" : ""}`),
-    map.recent.map(v => (.3 + .7 * (1 - Math.exp(-(v || 0) / 8))).toFixed(2)));
-  $("#exp-map").title = `Each cell is one expert: ${fmt(map.tier.length)} of ${fmt(map.total)} sampled. Colour: where it lives. Brightness: lookups in the last seconds. Ember edge: looked up from RAM in the last second.`;
+  // a cell lights at once when its expert is looked up (brighter the more lookups a second it takes, against the
+  // busiest cell) and, left unused, fades back over seconds: the stylesheet's slow transition does the fading
+  let top = 0;
+  for (const v of map.routed) if (v > top) top = v;
+  paintMap(map.tier.map((t, i) => `${TIERS[t] || "t2"}${map.routed[i] > 0 ? " hot" : ""}${map.routed[i] > 0 && t >= 2 ? " miss" : ""}`),
+    map.routed.map(v => v > 0 ? (.4 + .6 * Math.sqrt(v / top)).toFixed(2) : ""));
+  $("#exp-map").title = `Each cell is one expert: ${fmt(map.tier.length)} of ${fmt(map.total)} shown, a row a layer. Colour: where it lives. Brightness: lookups in the last second; an unused cell fades out. Ember edge: looked up from RAM in the last second.`;
 }
 new ResizeObserver(() => { mapKey = ""; if (M) draw(); }).observe($("#exp-map"));
 const legend = tiers => tiers.map(t => `<div style="--c:${t[1]}"><span>${t[0]}</span><b>${t[2] == null ? "-" : `${(t[2] * 100).toFixed(1)}%`}</b></div>`).join("");

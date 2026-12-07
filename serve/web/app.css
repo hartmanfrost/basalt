@@ -95,14 +95,16 @@ td, th, .v, .num { font-family: var(--font-mono); font-variant-numeric: tabular-
 .auth input:focus { outline: none; border-color: var(--accent); }
 .auth button { padding: 8px 14px; border-radius: 6px; background: var(--accent); color: #1A0D06; font-weight: 600; }
 
-main { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100%; max-width: 1600px; margin: 0 auto; padding: 0 var(--gut); }
+main { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100%; max-width: none; margin: 0 auto; padding: 0 var(--gut); }   /* (nyx layout) the whole window's width */
 
 
 /* ---------- the hero: decode | prefill | experts. Two focal points: the decode number and the expert map ---------- */
 /* (nyx layout) the expert map across the page on top, every expert a cell; decode and prefill under it, half the page each, with low charts */
-.hero { flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 72px; row-gap: 30px; padding: 30px 0 26px; align-content: start; }
+.hero { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 56px; row-gap: 22px; padding: 24px 0 22px; align-content: start; }
 /* decode and prefill share two rows (head, chart) so the charts start and end level; the expert map spans both */
-.col.dec, .col.pc { grid-row: 2; }
+/* decode and prefill: a low strip each, the figure on the left and its chart beside it */
+.col.dec, .col.pc { grid-row: 2; display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 32px; align-items: end; }
+.col.dec .sub, .col.pc .sub { margin-top: 8px; max-width: 42ch; }
 .col.exp { grid-column: 1 / -1; grid-row: 1; }
 .sub { margin-top: 14px; font: 400 12px/1.4 var(--font-mono); color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .col { display: flex; flex-direction: column; min-width: 0; }
@@ -110,12 +112,12 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100
 .k span { margin-left: 10px; text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--fg-3); }
 .v { font-family: var(--font-mono); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .v small { font: 400 14px/1 var(--font-mono); color: var(--fg-3); letter-spacing: 0; margin-left: 10px; }
-.v.big { margin-top: 16px; font-size: 64px; line-height: .9; letter-spacing: -.05em; }
+.v.big { margin-top: 12px; font-size: 40px; line-height: .9; letter-spacing: -.04em; }
 .v.big small { margin-left: 12px; }
-.v.mid { margin-top: 16px; font-size: 44px; line-height: .9; letter-spacing: -.04em; }
+.v.mid { margin-top: 12px; font-size: 40px; line-height: .9; letter-spacing: -.04em; }
 .v.idle { color: var(--fg); }
 .ch { position: relative; height: 52px; margin-top: 18px; }
-.ch.big { flex: none; height: 76px; min-height: 0; margin-top: 18px; }
+.ch.big { flex: none; height: 60px; min-height: 0; margin-top: 0; }
 .ch svg { position: absolute; left: 0; top: 0; width: calc(100% - 34px); height: 100%; overflow: visible; }
 .ch .tk { position: absolute; right: 0; top: 0; font: 11px/1 var(--font-mono); color: var(--fg-3); }
 .bar4 { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--basalt-800); overflow: hidden; }
@@ -124,8 +126,10 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100
 .exp .leg { margin-top: 0; }
 .map { position: relative; flex: none; height: 240px; min-height: 120px; margin-top: 16px; }
 .map svg { position: absolute; inset: 0; display: block; }
-.map polygon { fill-opacity: .3; stroke: transparent; stroke-width: 1.2; }
-.map.eased polygon { transition: fill .6s ease, fill-opacity .9s ease, stroke .4s ease; }
+.map polygon { fill-opacity: .1; stroke: transparent; stroke-width: 1.2; }
+/* an unused cell fades out slowly; a looked-up one (.hot) lights at once */
+.map.eased polygon { transition: fill .6s ease, fill-opacity 7s cubic-bezier(.2, .6, .4, 1), stroke .4s ease; }
+.map.eased polygon.hot { transition: fill .6s ease, fill-opacity .2s ease-out, stroke .4s ease; }
 .map polygon.flat { fill-opacity: .85; }
 .map polygon.t0 { fill: var(--t-vram); }
 .map polygon.t1 { fill: var(--t-peer); }
@@ -151,7 +155,7 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100
 .leg .dim { font-size: 13px; }
 
 /* ---------- the panel: tabs over a fixed-height body; its tables and the log scroll inside it ---------- */
-.panel { flex: none; height: 360px; display: flex; flex-direction: column; }   /* one height for every tab and state */
+.panel { flex: 1 1 360px; min-height: 360px; display: flex; flex-direction: column; }   /* one height for every tab and state */
 .tabs { flex: none; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); }
 #tabs { display: flex; gap: 2px; }
 .tabs button[data-t] { position: relative; display: flex; align-items: baseline; gap: 8px; padding: 13px 14px 12px; font: 500 14px/1 var(--font-sans); color: var(--fg-2); white-space: nowrap; transition: color .15s; }
