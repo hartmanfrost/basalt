@@ -189,9 +189,10 @@ function mapLayout(N, W, H, g = 2) {
   return best || { c: 40, r: Math.ceil(N / 40), w: 8, h: 9.2 };
 }
 // every expert as a cell (a map of more cells than the sample used to hold): the cells span the map's width and the map
-// takes the height they need. A row is a layer when the count divides into rows of 128, 256 or 512 experts
+// takes the height they need (the page scrolls). Rows of 128, 256 or 512 cells when the count divides, so the layers
+// start at a row's left edge: the fewest cells a row, the largest cells, that keep the map to 96 rows
 function fullLayout(N, W, g = 1) {
-  let c = [128, 256, 512].find(k => N % k === 0 && N / k >= 16 && N / k <= 64 && W / (k + .5) - g >= 2.5);
+  let c = [128, 256, 512].find(k => N % k === 0 && N / k >= 16 && N / k <= 96 && W / (k + .5) - g >= 2.5);
   if (!c) c = Math.max(8, Math.min(Math.round(Math.sqrt(N * 6)), Math.floor(W / (2.5 + g) - .5)));
   const w = W / (c + .5) - g;
   return { c, r: Math.ceil(N / c), w, h: w * 1.1547 };
@@ -249,7 +250,7 @@ function drawExpertMap(map) {
   for (const v of map.routed) if (v > top) top = v;
   paintMap(map.tier.map((t, i) => `${TIERS[t] || "t2"}${map.routed[i] > 0 ? " hot" : ""}${map.routed[i] > 0 && t >= 2 ? " miss" : ""}`),
     map.routed.map(v => v > 0 ? (.4 + .6 * Math.sqrt(v / top)).toFixed(2) : ""));
-  $("#exp-map").title = `Each cell is one expert: ${fmt(map.tier.length)} of ${fmt(map.total)} shown, a row a layer. Colour: where it lives. Brightness: lookups in the last second; an unused cell fades out. Ember edge: looked up from RAM in the last second.`;
+  $("#exp-map").title = `Each cell is one expert: ${fmt(map.tier.length)} of ${fmt(map.total)} shown, in layer order. Colour: where it lives. Brightness: lookups in the last second; an unused cell fades out. Ember edge: looked up from RAM in the last second.`;
 }
 new ResizeObserver(() => { mapKey = ""; if (M) draw(); }).observe($("#exp-map"));
 const legend = tiers => tiers.map(t => `<div style="--c:${t[1]}"><span>${t[0]}</span><b>${t[2] == null ? "-" : `${(t[2] * 100).toFixed(1)}%`}</b></div>`).join("");
