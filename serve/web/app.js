@@ -57,6 +57,43 @@ const poly = (pts, attrs) => `<polyline points="${pts.join(" ")}" fill="none" ve
 const area = (pts, fill) => `<polygon points="${pts[0].split(",")[0]},100 ${pts.join(" ")} ${pts[pts.length - 1].split(",")[0]},100" fill="${fill}"/>`;
 const baseLine = `<line x1="0" y1="100" x2="100" y2="100" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
 let gid = 0;
+// (nyx) smooth charts: a chart's lines sit in a group; a redrawn chart (a new sample came in on the right) starts one
+// sample to the right and glides to its place over the time since the last redraw, so the line scrolls, not jumps
+const slideG = (a, inner) => `<g class="sl" data-n="${a.length}">${inner}</g>`;
+let slidAt = 0;
+function slideCharts() {
+  const now = performance.now(), dt = clamp(now - slidAt, 200, 2500), first = !slidAt;
+  slidAt = now;
+  document.querySelectorAll("g.sl:not([data-on])").forEach(g => {
+    g.setAttribute("data-on", "");
+    const n = +g.dataset.n;
+    if (first || !(n > 1) || !g.animate) return;
+    g.animate([{ transform: `translateX(${(100 / (n - 1)).toFixed(3)}px)` }, { transform: "translateX(0px)" }], { duration: dt, easing: "linear" });
+  });
+}
+// (nyx) a figure that runs to its new value instead of switching: el holds <span class="n"></span> and its unit
+const tweens = new WeakMap();
+function tweenNum(el, v, show, unit) {
+  let t = tweens.get(el);
+  if (!num(v)) { if (t) { cancelAnimationFrame(t.raf); tweens.delete(el); } html(el, "-"); return; }
+  if (!t || !el.querySelector(".n")) {
+    el.innerHTML = `<span class="n"></span><small>${unit}</small>`; drawn.delete(el);
+    t = { cur: v, from: v, to: v, t0: 0, raf: 0 }; tweens.set(el, t);
+    el.firstChild.textContent = show(v);
+    return;
+  }
+  if (t.to === v) return;
+  t.from = t.cur; t.to = v; t.t0 = performance.now();
+  const step = now => {
+    const k = clamp((now - t.t0) / 600, 0, 1), e = 1 - (1 - k) ** 3;
+    t.cur = t.from + (t.to - t.from) * e;
+    const n = el.querySelector(".n");
+    if (n) n.textContent = show(t.cur);
+    t.raf = k < 1 && n ? requestAnimationFrame(step) : 0;
+  };
+  cancelAnimationFrame(t.raf);
+  t.raf = requestAnimationFrame(step);
+}
 // a hardware chart: filled line between lo and hi; `limit` draws a dashed line at the top
 function sbChart(a, lo, hi, accent, limit) {
   const id = `sbg${++gid}`, tint = accent ? "255,122,61" : "154,164,173";
@@ -64,13 +101,13 @@ function sbChart(a, lo, hi, accent, limit) {
   return `<div class="sb-ch"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1">`
     + `<stop offset="0" stop-color="rgba(${tint},.16)"/><stop offset="1" stop-color="rgba(${tint},.02)"/></linearGradient></defs>${baseLine}`
     + (limit ? `<line x1="0" y1="1" x2="100" y2="1" stroke="var(--basalt-500)" stroke-width="1" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>` : "")
-    + segs.map(p => area(p, `url(#${id})`) + poly(p, `stroke="${accent ? "var(--accent)" : "var(--fg-2)"}" stroke-width="1.5"`)).join("")
+    + slideG(a, segs.map(p => area(p, `url(#${id})`) + poly(p, `stroke="${accent ? "var(--accent)" : "var(--fg-2)"}" stroke-width="1.5"`)).join(""))
     + `</svg></div>`;
 }
 function spark(a, max) {
   const segs = lines(a, v => 100 - Math.min(v, max) / max * 96 - 2);
   return `<div class="spark"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${baseLine}`
-    + segs.map(p => area(p, "rgba(154,164,173,.08)") + poly(p, `stroke="var(--fg-2)" stroke-width="1.4"`)).join("") + `</svg></div>`;
+    + slideG(a, segs.map(p => area(p, "rgba(154,164,173,.08)") + poly(p, `stroke="var(--fg-2)" stroke-width="1.4"`)).join("")) + `</svg></div>`;
 }
 // a hero chart: one 60 s line with its fill, and the top of the axis as the only tick
 // `shown`: the number above the chart, so an idle chart's axis is not smaller than its headline
@@ -78,7 +115,7 @@ function miniChart(a, color, fill, shown) {
   const max = nice(Math.max(40, num(shown) ? shown : 0, ...a.filter(num)));
   const y = v => 100 - 3 - Math.min(v, max) / max * 90;
   return `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${baseLine}`
-    + lines(a, y).map(p => area(p, fill) + poly(p, `stroke="${color}" stroke-width="1.6"`)).join("") + `</svg><span class="tk">${tick(max)}</span>`;
+    + slideG(a, lines(a, y).map(p => area(p, fill) + poly(p, `stroke="${color}" stroke-width="1.6"`)).join("")) + `</svg><span class="tk">${tick(max)}</span>`;
 }
 
 /* ---- top bar ---- */
@@ -145,7 +182,7 @@ function drawHero(live, hist, reqs, best, slots, total) {
   const r = reqs[0], rd = reqs.find(x => num(x.decode_tok_s)), last = rd ? rd.decode_tok_s : null;
   const liveDec = generating && num(live.tok_s), dec = liveDec ? live.tok_s : last;
   html($("#dec-k"), `Decode${!liveDec && last != null ? `<span>last request</span>` : total > 1 && liveDec ? `<span>all slots</span>` : ""}`);
-  html($("#dec-v"), num(dec) ? `${dec.toFixed(1)}<small>tok/s</small>` : "-");
+  tweenNum($("#dec-v"), num(dec) ? dec : null, x => x.toFixed(1), "tok/s");
   $("#dec-v").classList.toggle("idle", !liveDec);
   $("#dec-v").style.color = liveDec ? heatAt(Math.max(.56, clamp(dec / heatTop(best.decode && best.decode.tok_s, dec), 0, 1))) : "";
   html($("#dec-chart"), miniChart(tail(hist.tok_s), liveDec ? "var(--accent)" : "var(--fg-2)", liveDec ? "rgba(255,122,61,.14)" : "rgba(154,164,173,.08)", dec));
@@ -161,7 +198,7 @@ function drawHero(live, hist, reqs, best, slots, total) {
   const livePre = reading && num(live.prefill_tok_s_mean) && live.prefill_tok_s_mean > 0;
   const pre = livePre ? live.prefill_tok_s_mean : lastPre;
   html($("#pre-k"), `Prefill${!livePre && lastPre != null ? `<span>${rp === reqs[0] ? "last request" : "last read"}</span>` : ""}`);
-  html($("#pre-v"), num(pre) ? `${fmt(pre)}<small>tok/s</small>` : "-");
+  tweenNum($("#pre-v"), num(pre) ? pre : null, x => fmt(Math.round(x)), "tok/s");
   $("#pre-v").classList.toggle("idle", !livePre);
   $("#pre-v").style.color = livePre ? heatAt(Math.max(.56, clamp(pre / heatTop(bp && bp.tok_s, pre), 0, 1))) : "";
   const pa = tail(hist.prefill_tok_s_mean).map(v => v > 0 ? v : v === 0 ? 0 : null);
@@ -214,6 +251,25 @@ function buildMap(N) {
   mapKey = key;
   const { c, r, w, h } = lay || mapLayout(N, W, H), sx = w + g, sy = h * .75 + g * .87;
   const usedW = c * sx + sx / 2 - g, usedH = r * sy + h * .25, ox = (W - usedW) / 2, oy = (H - usedH) / 2;
+  if (full) {   // every expert: a canvas, painted a frame at a time (mapFrame)
+    el.classList.remove("eased");
+    el.innerHTML = `<canvas aria-hidden="true"></canvas>`;
+    const cv = el.firstChild, dpr = Math.min(2, devicePixelRatio || 1), css = getComputedStyle(document.documentElement);
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    CM.g = cv.getContext("2d"); CM.g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    CM.R = h / 2;
+    CM.xy = new Float32Array(N * 2);
+    for (let i = 0; i < N; i++) {
+      const row = Math.floor(i / c), col = i % c;
+      CM.xy[2 * i] = ox + w / 2 + col * sx + (row % 2 ? sx / 2 : 0); CM.xy[2 * i + 1] = oy + h / 2 + row * sy;
+    }
+    if (CM.N !== N) { CM.N = N; CM.lvl = new Float32Array(N); CM.tgt = new Float32Array(N); CM.tier = new Uint8Array(N); CM.miss = new Uint8Array(N); CM.q = new Uint16Array(N); }
+    CM.q.fill(65535);   // every cell is painted again
+    CM.col = ["--t-vram", "--t-peer", "--t-cpu", "--warn"].map(v => css.getPropertyValue(v).trim() || "#C2CAD0");
+    CM.bg = css.getPropertyValue("--bg").trim() || "#0b0e11"; CM.accent = css.getPropertyValue("--accent").trim() || "#FF7A3D";
+    mapKick();
+    return true;
+  }
   const pts = (cx, cy) => [0, 1, 2, 3, 4, 5].map(k => { const a = Math.PI / 3 * k - Math.PI / 2; return `${(cx + Math.cos(a) * h / 2).toFixed(1)},${(cy + Math.sin(a) * h / 2).toFixed(1)}`; }).join(" ");
   let p = "";
   for (let i = 0; i < N; i++) {
@@ -225,6 +281,39 @@ function buildMap(N) {
   requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add("eased")));
   return true;
 }
+// (nyx) the full map's cells: each has a level between 0 (unused) and 1 that rises to its target within a moment
+// when the expert is looked up and falls back with the time constant MAP_FADE_S once it is not, a frame at a time;
+// only the cells whose level moved are painted
+const CM = { N: 0, g: null, R: 0, xy: null, lvl: null, tgt: null, tier: null, miss: null, q: null, col: [], bg: "", accent: "", raf: 0, t: 0 };
+const MAP_RISE_S = .09, MAP_FADE_S = 2.2, MAP_DIM = .09;
+function mapCell(i, l) {
+  const g = CM.g, x = CM.xy[2 * i], y = CM.xy[2 * i + 1];
+  const hex = R => { g.beginPath(); for (let k = 0; k < 6; k++) { const a = Math.PI / 3 * k - Math.PI / 2, px = x + Math.cos(a) * R, py = y + Math.sin(a) * R; k ? g.lineTo(px, py) : g.moveTo(px, py); } g.closePath(); };
+  g.globalAlpha = 1; g.fillStyle = CM.bg; hex(CM.R + .7); g.fill();
+  g.globalAlpha = MAP_DIM + (1 - MAP_DIM) * l; g.fillStyle = CM.col[CM.tier[i]] || CM.col[2]; hex(CM.R); g.fill();
+  if (CM.miss[i]) { g.globalAlpha = 1; g.strokeStyle = CM.accent; g.lineWidth = 1.2; hex(CM.R - .6); g.stroke(); }
+}
+function mapFrame(ts) {
+  CM.raf = 0;
+  if (!CM.g || !CM.N) return;
+  const dt = clamp((ts - CM.t) / 1000 || .016, 0, .25);
+  CM.t = ts;
+  const up = 1 - Math.exp(-dt / MAP_RISE_S), dn = Math.exp(-dt / MAP_FADE_S);
+  let busy = false;
+  for (let i = 0; i < CM.N; i++) {
+    let l = CM.lvl[i];
+    const t = CM.tgt[i];
+    if (l < t) { l += (t - l) * up; if (t - l < .004) l = t; }
+    else if (l > t) { l = t + (l - t) * dn; if (l - t < .004) l = t; }
+    CM.lvl[i] = l;
+    if (l !== t) busy = true;
+    const q = Math.round(l * 250) + CM.tier[i] * 1000 + CM.miss[i] * 8000;
+    if (q !== CM.q[i]) { CM.q[i] = q; mapCell(i, l); }
+  }
+  if (busy) CM.raf = requestAnimationFrame(mapFrame);
+}
+// the first frame is painted at once (a new snapshot shows without waiting for the browser's next frame), the rest by frames
+function mapKick() { if (!CM.raf) { const now = performance.now(); CM.t = now - 16; mapFrame(now); } }
 // cls[i], op[i]: each cell's class and fill opacity ("" keeps the stylesheet's)
 function paintMap(cls, op) {
   if (!buildMap(cls.length)) return;
@@ -252,6 +341,18 @@ function drawExpertMap(map) {
   // busiest cell) and, left unused, fades back over seconds: the stylesheet's slow transition does the fading
   let top = 0;
   for (const v of map.routed) if (v > top) top = v;
+  if (map.tier.length > FULL_MAP) {   // every expert: the canvas map; the levels move in mapFrame
+    if (!buildMap(map.tier.length)) return;
+    for (let i = 0; i < CM.N; i++) {
+      const v = map.routed[i] || 0, t = map.tier[i];
+      CM.tgt[i] = v > 0 ? .4 + .6 * Math.sqrt(v / top) : 0;
+      CM.tier[i] = t >= 0 && t < 4 ? t : 2;
+      CM.miss[i] = v > 0 && t >= 2 ? 1 : 0;
+    }
+    mapKick();
+    $("#exp-map").title = `Each cell is one expert: ${fmt(map.tier.length)} of ${fmt(map.total)} shown, in layer order. Colour: where it lives. Brightness: lookups in the last second; an unused cell fades out. Ember edge: looked up from RAM in the last second.`;
+    return;
+  }
   paintMap(map.tier.map((t, i) => `${TIERS[t] || "t2"}${map.routed[i] > 0 ? " hot" : ""}${map.routed[i] > 0 && t >= 2 ? " miss" : ""}`),
     map.routed.map(v => v > 0 ? (.4 + .6 * Math.sqrt(v / top)).toFixed(2) : ""));
   $("#exp-map").title = `Each cell is one expert: ${fmt(map.tier.length)} of ${fmt(map.total)} shown, in layer order. Colour: where it lives. Brightness: lookups in the last second; an unused cell fades out. Ember edge: looked up from RAM in the last second.`;
@@ -867,6 +968,7 @@ function draw() {
   if (tab === "req") drawReq(live, reqs, total);
   else if (tab === "slots") drawSlots(slots, slots.map((_, k) => tail((hist.slot_tok_s || [])[k])), reqs, total);
   else if (tab === "hw") drawHw(M.hardware || {}, M.hardware_static || {}, hist, eng);
+  slideCharts();
 }
 
 /* ---- logs: a level class per line, a warning count, the footer ticker, a filter ---- */

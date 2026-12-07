@@ -118,7 +118,7 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100
 .v.idle { color: var(--fg); }
 .ch { position: relative; height: 52px; margin-top: 18px; }
 .ch.big { flex: none; height: 60px; min-height: 0; margin-top: 0; }
-.ch svg { position: absolute; left: 0; top: 0; width: calc(100% - 34px); height: 100%; overflow: visible; }
+.ch svg { position: absolute; left: 0; top: 0; width: calc(100% - 34px); height: 100%; overflow: hidden; }   /* (nyx) hidden: the sliding line enters at the right edge */
 .ch .tk { position: absolute; right: 0; top: 0; font: 11px/1 var(--font-mono); color: var(--fg-3); }
 .bar4 { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--basalt-800); overflow: hidden; }
 .bar4 i { display: block; height: 100%; border-radius: 2px; background: var(--fg-2); transition: width .6s ease; }
@@ -126,6 +126,7 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100
 .exp .leg { margin-top: 0; }
 .map { position: relative; flex: none; height: 240px; min-height: 120px; margin-top: 16px; }
 .map svg { position: absolute; inset: 0; display: block; }
+.map canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
 .map polygon { fill-opacity: .1; stroke: transparent; stroke-width: 1.2; }
 /* an unused cell fades out slowly; a looked-up one (.hot) lights at once */
 .map.eased polygon { transition: fill .6s ease, fill-opacity 7s cubic-bezier(.2, .6, .4, 1), stroke .4s ease; }
@@ -236,7 +237,7 @@ tr.live td { color: var(--accent); }
 .rw .p .bar4 { position: absolute; left: 0; right: 0; top: calc(100% + 5px); height: 3px; }
 .spark { position: relative; min-height: 0; }
 .rw .spark { grid-column: 3; grid-row: 1 / -1; align-self: stretch; margin: 10px 0; }
-.spark svg, .sb-ch svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.spark svg, .sb-ch svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; }
 
 /* GPUs: a column per card (1 to 4), the table and the all-cards charts at 5+ */
 .gpus { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 56px; }
