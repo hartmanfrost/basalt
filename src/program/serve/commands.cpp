@@ -1,6 +1,7 @@
 // src/program/serve/commands.cpp - scheduling and protocol command dispatch.
 #include "state.hpp"
 #include "sleep_order.hpp"
+#include "basalt/core/console_extra.hpp"
 #include "trace_reply.hpp"
 #include "../cli/tokens.hpp"
 
@@ -137,6 +138,7 @@ void Runtime::stats_tick(bool force) {
     std::vector<uint32_t> routed;
     if (expert_map(total, homes, routed)) out += ConsoleStats::map_line("experts", total, homes, routed);
     else if (weight_map(total, homes, routed)) out += ConsoleStats::map_line("weights", total, homes, routed);
+    out += basalt::core::console_extra_lines();   // the loaded model's own lines (XPLE)
     std::string cards;
     for (const CardFacts& c : card_facts()) {
         char bus[32] = {}, gbps[32] = "-";
