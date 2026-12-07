@@ -375,6 +375,12 @@ public:
         (void) total; (void) homes; (void) routed;
         return false;
     }
+    /// The same sample's lookups since the last call of this or of expert_map, without the homes. False before
+    /// expert_map started the counting, or when the session has no such fast count.
+    virtual bool expert_lookups(std::vector<uint32_t>& routed) {
+        (void) routed;
+        return false;
+    }
     /// Facts for the engine's INFO lines once the session is prepared: `key=value` words.
     virtual std::string info_words() const { return {}; }
     /// The shared KV pool (core/kv_pool.hpp): a session that backs its per-position cells from one pool as its conversation

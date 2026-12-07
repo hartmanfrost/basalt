@@ -6,6 +6,9 @@
     XMAP <total> <homes> <routed>,...
         the expert map's sample: one home digit per sampled expert (0 VRAM, 1 peer card, 2 RAM, 3 file) and its
         lookups since the last XMAP line
+    XHOT <cell>[:<count>],...
+        the same sample's lookups since the last XHOT line, the cells that had any (a count of 1 is left out), up to
+        fifty times a second while windows run; the page's map stream passes them on as they come (hot_since)
     XGAP v=1 enabled=... bar_ms=... now_ms=... start_ms=... counts=... gap_max_ms=... decode_busy_s=...
         decode_tokens=... last=... slots=...
         the decode-gap warnings (src/program/serve/decode_gaps.hpp): the over-bar gap counts by cause, the latest
@@ -20,7 +23,8 @@ import re
 import threading
 import time
 
-LINES = ("XSLOT ", "XMAP ", "XGAP ", "XPLE ")
+LINES = ("XSLOT ", "XMAP ", "XGAP ", "XPLE ", "XHOT ")
+HOT_KEPT = 256          # XHOT lines kept for the map streams: about five seconds of them
 HISTORY = 60            # seconds of tokens per window kept per slot
 RATE_SPAN_S = 2.0       # the lookup rates are over the lines of the last seconds
 STALE_S = 2.5           # no line for this long: no window runs (a prompt read, or idle), the rates are 0
@@ -139,11 +143,20 @@ class ConsoleLines:
         self._expert_totals = {"vram": 0, "peer": 0, "ram": 0, "ssd": 0}
         self._has_expert_lookups = False
         self._accept_pos: list[list[int]] = []           # [accepted, offered] per 0-based draft position
+        self.hot_cv = threading.Condition()              # the XHOT lines, numbered from 1, for the map streams
+        self.hot: collections.deque = collections.deque(maxlen=HOT_KEPT)
+        self.hot_seq = 0
 
     def feed(self, line: str) -> bool:
         """Take an XSLOT, XMAP or XGAP line; False for any other line."""
         if not line.startswith(LINES):
             return False
+        if line.startswith("XHOT "):                     # passed on unparsed: fifty a second
+            with self.hot_cv:
+                self.hot_seq += 1
+                self.hot.append((self.hot_seq, line[5:].strip()))
+                self.hot_cv.notify_all()
+            return True
         now = self.clock()
         if line.startswith("XSLOT "):
             got = parse_xslot(line)
@@ -267,6 +280,14 @@ class ConsoleLines:
                 out.update(lookups_s=round((d["lookups"] + d["offloaded"]) / span),
                            peer_s=round(d["offloaded"] / span), ram_s=round((d["lookups"] - d["hits"]) / span))
         return out
+
+    def hot_since(self, seq: int, timeout: float) -> tuple[int, list[str]]:
+        """The XHOT lines after number `seq` (waiting up to `timeout` seconds for one) and the last one's number;
+        a reader that fell behind what is kept gets the kept ones."""
+        with self.hot_cv:
+            if self.hot_seq <= seq:
+                self.hot_cv.wait(timeout)
+            return self.hot_seq, [s for n, s in self.hot if n > seq]
 
     def expert_map(self) -> dict | None:
         """The map's sample: each expert's home, its lookups a second lately and a count of its recent lookups that

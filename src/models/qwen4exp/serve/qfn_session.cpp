@@ -453,6 +453,8 @@ bool QfnSession::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::ve
     return e_.expert_map(total, homes, routed);
 }
 
+bool QfnSession::expert_lookups(std::vector<uint32_t>& routed) { return e_.expert_lookups(routed); }
+
 std::string QfnSession::info_words() const { return e_.info_words(); }
 
 }  // namespace basalt::models::qwen4exp::serve

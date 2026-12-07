@@ -417,11 +417,13 @@ function mapFrame(ts) {
     let l = CM.lvl[i];
     const t = CM.tgt[i];
     if (l !== t) {
-      if (l < t) { l += (t - l) * up; if (t - l < .004) l = t; }
-      else { l = t + (l - t) * dn; if (l - t < .004) l = t; }
+      if (l < t) {
+        l += (t - l) * up;
+        if (t - l < .004) { l = t; if (CM.hot) CM.tgt[i] = 0; }   // a lookup's flash is over: the cell fades from here
+      } else { l = t + (l - t) * dn; if (l - t < .004) l = t; }
       CM.lvl[i] = l;
       moved = true;
-      if (l !== t) busy = true;
+      if (l !== CM.tgt[i]) busy = true;
     }
     if (gl) continue;
     const q = Math.round(l * MAP_STEPS_2D) + CM.tier[i] * 1000 + CM.miss[i] * 8000;
@@ -438,6 +440,27 @@ function mapFrame(ts) {
   }
   CM.dirty = false;
   if (busy) CM.raf = requestAnimationFrame(mapFrame);
+}
+// The engine's own lookup counts, up to fifty times a second (api/map/stream: "<cell>[:<count>],..."): each one
+// flashes its cells, brighter the more lookups it holds against the busiest cell lately, and a cell looked up
+// again before it faded climbs further. Once such a line came, the snapshots no longer set the levels.
+function mapHot(s) {
+  if (typeof s !== "string" || !s || !CM.N || !CM.tgt) return;
+  if (!CM.hot) { CM.hot = true; CM.tgt.fill(0); }
+  const cells = [], counts = [];
+  let top = Math.max(1, (CM.hotTop || 1) * .995);
+  for (const part of s.split(",")) {
+    const k = part.indexOf(":"), i = +(k < 0 ? part : part.slice(0, k)), c = k < 0 ? 1 : +part.slice(k + 1);
+    if (!(i >= 0 && i < CM.N) || !(c > 0)) continue;
+    cells.push(i); counts.push(c);
+    if (c > top) top = c;
+  }
+  CM.hotTop = top;
+  for (let j = 0; j < cells.length; j++) {
+    const i = cells[j], p = Math.min(1, Math.max(.4 + .6 * Math.sqrt(counts[j] / top), CM.lvl[i] + .08));
+    if (p > CM.tgt[i]) CM.tgt[i] = p;
+  }
+  if (cells.length) mapKick();
 }
 // frames run while any cell's level is moving; a snapshot starts them again, its first frame drawn at once
 function mapKick() { if (!CM.raf) { const now = performance.now(); CM.t = now - 16; mapFrame(now); } }
@@ -473,7 +496,7 @@ function drawExpertMap(map) {
     for (let i = 0; i < CM.N; i++) {
       const v = map.routed[i] || 0, t = map.tier[i];
       const tier = t >= 0 && t < 4 ? t : 2, miss = v > 0 && t >= 2 ? 1 : 0;
-      CM.tgt[i] = v > 0 ? .4 + .6 * Math.sqrt(v / top) : 0;
+      if (!CM.hot) CM.tgt[i] = v > 0 ? .4 + .6 * Math.sqrt(v / top) : 0;
       if (CM.tier[i] !== tier || CM.miss[i] !== miss) { CM.tier[i] = tier; CM.miss[i] = miss; CM.dirty = true; }
     }
     mapKick();
@@ -1192,6 +1215,7 @@ const connectState = stream(() => "api/state/stream", data => {
     setState("offline", state === "locked" ? "Locked" : "Offline");
   }
 });
+const connectMap = stream(() => "api/map/stream", mapHot, state => { if (state !== "live") CM.hot = false; });
 let lastLog = null, logInstance = null;
 const connectLogs = stream(() => "api/logs/stream" + (lastLog === null ? "" :
   `?after=${lastLog}&instance=${encodeURIComponent(logInstance)}`), data => {
@@ -1210,7 +1234,7 @@ const connectLogs = stream(() => "api/logs/stream" + (lastLog === null ? "" :
   live: "Live", offline: "Disconnected; retrying" }[state]));
 $("#auth").onsubmit = e => {
   e.preventDefault(); apiKey = $("#key").value.trim(); storeSet("basalt.key", apiKey);
-  connectState(); connectLogs();
+  connectState(); connectLogs(); connectMap();
 };
 
 /* ---- pricing dialog ---- */
@@ -1314,4 +1338,4 @@ async function resetTotals() {
 
 $("#host").textContent = location.host;
 fetch("health").then(r => r.json()).then(h => { $("#keyed").hidden = !h.api_key; }).catch(() => {});
-drawPanes(); connectState(); connectLogs();
+drawPanes(); connectState(); connectLogs(); connectMap();

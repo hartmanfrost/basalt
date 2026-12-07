@@ -1,5 +1,6 @@
 """One bounded snapshot publisher for all UI clients; no per-client queues or engine work."""
 import json
+import socket
 import threading
 import time
 
@@ -99,3 +100,50 @@ def stream_state(handler, state):
             pass
         finally:
             state.clients.release()
+
+
+MAP_CLIENTS = threading.BoundedSemaphore(8)
+
+
+def stream_map(handler, router, stop):
+    """The expert map's lookups as the engine counts them (console.py's XHOT lines), one event a line: a JSON string
+    `<cell>[:<count>],...`. The shown model's console is looked up again every second, so a swap or a restart goes on."""
+    if not MAP_CLIENTS.acquire(blocking=False):
+        handler._json(503, {"error": {"message": "Too many map streams (maximum 8)"}})
+        return
+    got_timeout = False
+    try:
+        timeout = handler.connection.gettimeout()
+        got_timeout = True
+        handler.connection.settimeout(5)
+        handler.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)   # small events, each sent at once
+        handler._sse()
+        handler.close_connection = True
+        console, seq, beat = None, 0, time.monotonic()
+        while not stop.is_set():
+            now = getattr(router.shown().engine, "console", None)
+            if now is None or not hasattr(now, "hot_since"):
+                time.sleep(1)
+                lines = []
+            else:
+                if now is not console:
+                    console, seq = now, now.hot_seq       # a new stream starts at the present
+                seq, lines = now.hot_since(seq, 1.0)
+            if lines:
+                handler.wfile.write(b"".join(b'data: "' + s.encode("ascii", "replace") + b'"\n\n' for s in lines))
+                handler.wfile.flush()
+                beat = time.monotonic()
+            elif time.monotonic() - beat >= 10:
+                handler.wfile.write(b": heartbeat\n\n")
+                handler.wfile.flush()
+                beat = time.monotonic()
+    except OSError:
+        pass
+    finally:
+        try:
+            if got_timeout:
+                handler.connection.settimeout(timeout)
+        except OSError:
+            pass
+        finally:
+            MAP_CLIENTS.release()

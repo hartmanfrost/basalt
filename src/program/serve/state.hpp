@@ -170,6 +170,12 @@ public:
         (void) total; (void) homes; (void) routed;
         return false;
     }
+    /// The same sample's lookups since the last call of this or of expert_map, without the homes: cheap enough for
+    /// every window. False before expert_map started the counting, or for a model that has no such fast count.
+    virtual bool expert_lookups(std::vector<uint32_t>& routed) {
+        (void) routed;
+        return false;
+    }
     /// Per card (CUDA ordinal): the experts it holds and the VRAM their slots take, the KV cache's VRAM (-1: not known), and
     /// the host-to-device bandwidth as the start measured it (0: not measured). Sent as
     /// `INFO cards=<bus id>/<expert slots>/<GB/s or ->/<expert MiB>/<KV MiB or ->;...` whenever it changes.

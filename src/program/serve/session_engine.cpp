@@ -450,6 +450,7 @@ public:
     bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override {
         return sessions_[0]->expert_map(total, homes, routed);
     }
+    bool expert_lookups(std::vector<uint32_t>& routed) override { return sessions_[0]->expert_lookups(routed); }
     std::vector<CardFacts> card_facts() override {
         std::vector<CardFacts> out;
         for (const basalt::model::ModelSession::CardExperts& c : sessions_[0]->experts_by_card())

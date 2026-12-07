@@ -168,6 +168,7 @@ public:
     void at_exit();
     basalt::program::serve::LookupCounts lookup_counts();
     bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed);
+    bool expert_lookups(std::vector<uint32_t>& routed);
     int serve();
     int init();
     int init_slots();

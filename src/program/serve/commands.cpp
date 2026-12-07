@@ -130,12 +130,27 @@ void Runtime::trace_on_gap(const WindowRecord& rec) {
 
 void Runtime::stats_tick(bool force) {
     gaps_flush();   // after every solo window and every batch round, never inside one
-    if (!stats.due(Clock::now(), force)) return;
+    const Clock::time_point now = Clock::now();
+    std::vector<uint32_t> routed;
+    if (!stats.due(now, force)) {
+        // between the full lines: the expert map's lookups alone, for a page that draws them as they happen
+        if (stats.hot_due(now) && expert_lookups(routed)) {
+            const std::string hot = stats.hot_line(routed, now);
+            if (!hot.empty()) {
+                std::fputs(hot.c_str(), stdout);
+                std::fflush(stdout);
+            }
+        }
+        return;
+    }
     std::string out = stats.slot_lines();
     int64_t total = 0;
     std::vector<uint8_t> homes;
-    std::vector<uint32_t> routed;
-    if (expert_map(total, homes, routed)) out += ConsoleStats::map_line(total, homes, routed);
+    if (expert_map(total, homes, routed)) {
+        out += stats.hot_line(routed, now);   // the lookups since the last XHOT line, then the line's own since the last XMAP
+        stats.hot_merge(routed);
+        out += ConsoleStats::map_line(total, homes, routed);
+    }
     out += basalt::core::console_extra_lines();   // the loaded model's own lines (XPLE)
     std::string cards;
     for (const CardFacts& c : card_facts()) {

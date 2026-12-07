@@ -40,6 +40,7 @@ class ConsoleStats {
 public:
     using Clock = std::chrono::steady_clock;
     static constexpr double kEverySeconds = 0.5;
+    static constexpr double kHotSeconds = 0.02;   ///< the expert map's XHOT lines come this often at most
 
     bool on = false;
 
@@ -90,6 +91,33 @@ public:
         last_ = now;
         return true;
     }
+    /// Whether an XHOT line is due now (kHotSeconds since the last one); never before the server asked.
+    bool hot_due(Clock::time_point now) {
+        if (!on || std::chrono::duration<double>(now - hot_last_).count() < kHotSeconds) return false;
+        hot_last_ = now;
+        return true;
+    }
+    /// The XHOT line of the sample's lookups since the last one, `XHOT <cell>[:<count>],...` (a count of 1 is left
+    /// out), empty when there were none. The counts are kept for the next XMAP line: hot_merge adds them back.
+    std::string hot_line(const std::vector<uint32_t>& routed, Clock::time_point now) {
+        hot_last_ = now;
+        if (hot_acc_.size() != routed.size()) hot_acc_.assign(routed.size(), 0);
+        std::string s;
+        for (size_t i = 0; i < routed.size(); ++i) {
+            if (routed[i] == 0) continue;
+            hot_acc_[i] += routed[i];
+            s += s.empty() ? "XHOT " : ",";
+            s += std::to_string(i);
+            if (routed[i] != 1) s += ":" + std::to_string(routed[i]);
+        }
+        return s.empty() ? s : s + "\n";
+    }
+    /// An XMAP line's counts are those since the last XMAP line: what the XHOT lines in between took goes back in.
+    void hot_merge(std::vector<uint32_t>& routed) {
+        if (hot_acc_.size() == routed.size())
+            for (size_t i = 0; i < routed.size(); ++i) routed[i] += hot_acc_[i];
+        std::fill(hot_acc_.begin(), hot_acc_.end(), 0u);
+    }
     /// The XSLOT lines of the slots whose counts moved since the last call.
     std::string slot_lines() {
         std::string out;
@@ -134,6 +162,8 @@ private:
     std::vector<int> round_;
     LookupCounts look0_;
     Clock::time_point last_{};
+    Clock::time_point hot_last_{};
+    std::vector<uint32_t> hot_acc_;   ///< the sample's lookups the XHOT lines took since the last XMAP line
 };
 
 }  // namespace basalt::program::serve

@@ -54,6 +54,13 @@ bool QfnEngine::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vec
                                    : arena || (ram_ok && src.has_resident(l, e)) ? basalt::core::ExpertHome::Ram
                                                                                  : basalt::core::ExpertHome::File));
     }
+    return expert_lookups(routed);
+}
+
+// the sample's lookups since the last call: the host tier's tally and what the device-planned windows counted
+bool QfnEngine::expert_lookups(std::vector<uint32_t>& routed) {
+    basalt::core::ExpertMapTally& m = drive.d.map;
+    if (!m.is_open()) return false;
     m.take(routed);
     // the zero-doorbell graph plans its windows on the device, so the host tier above never counted their lookups:
     // add what each verifier's device table gained since the last line
