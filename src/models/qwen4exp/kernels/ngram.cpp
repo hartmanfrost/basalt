@@ -1,6 +1,8 @@
 // src/models/qwen4exp/kernels/ngram.cpp - the PLE n-gram hash and the IQ4_NL table read.
 //
 // See include/basalt/models/qwen4exp/kernels/ngram.hpp for the semantics, the rival readings, and the note on MADV_RANDOM.
+#include "basalt/core/console_extra.hpp"
+#include <memory>
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/artifact/dequant.hpp"
@@ -165,6 +167,23 @@ struct PleTable::Impl {
     uint64_t n_rows = 0;
     PleFormat fmt = PleFormat::IQ4_NL;
     mutable std::atomic<uint64_t> bytes_read{0};
+    // the reads' statistics (stats_line): rows gathered, and one bit per 4 KiB page of the table a gathered row
+    // starts on, so the share of the table the conversations really use can be read off a running server
+    mutable std::atomic<uint64_t> rows_read{0}, pages_touched{0};
+    mutable std::unique_ptr<std::atomic<uint64_t>[]> touched;
+    uint64_t n_pages = 0;
+    void note(const uint32_t* rows, size_t n) const {
+        rows_read.fetch_add(n, std::memory_order_relaxed);
+        if (!touched) return;
+        uint64_t fresh = 0;
+        for (size_t i = 0; i < n; ++i) {
+            if (rows[i] >= n_rows) continue;
+            const uint64_t pg = ((uint64_t) rows[i] * rb) >> 12, bit = 1ull << (pg & 63);
+            std::atomic<uint64_t>& w = touched[pg >> 6];
+            if ((w.load(std::memory_order_relaxed) & bit) == 0 && (w.fetch_or(bit, std::memory_order_relaxed) & bit) == 0) ++fresh;
+        }
+        if (fresh) pages_touched.fetch_add(fresh, std::memory_order_relaxed);
+    }
     // Direct mode: the mapping above is released after the header parse and every row comes
     // from an SSD read into `raw` (see PleReader).
     PleIo mode = PleIo::Mmap;
@@ -368,6 +387,11 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
         impl_->locked = impl_->reader.locked();
     }
     impl_->mode = io.mode;
+    impl_->n_pages = (impl_->n_rows * (uint64_t) impl_->rb + 4095) >> 12;
+    impl_->touched.reset(new std::atomic<uint64_t>[(impl_->n_pages + 63) / 64]());
+    impl_->rows_read = 0;
+    impl_->pages_touched = 0;
+    basalt::core::set_console_extra([this] { return stats_line(); });
     return true;
 }
 
@@ -423,7 +447,10 @@ void PleTable::prefetch_batch(const uint32_t* rows, size_t n_tokens) {
 }
 
 void PleTable::close() {
+    if (impl_->touched) basalt::core::set_console_extra(nullptr);
     wait_prefetches();
+    impl_->touched.reset();
+    impl_->n_pages = 0;
     impl_->reader.close();
     impl_->pending = false;
     impl_->locked = false;   // the unmap below releases the lock
@@ -478,6 +505,7 @@ void PleTable::read_row(uint32_t row, float* out160) const {
         }
         impl_->decode(row, raw, out160);
         impl_->bytes_read += impl_->rb;
+        impl_->note(&row, 1);
         return;
     }
     if (impl_->data == nullptr || row >= impl_->n_rows) {
@@ -486,6 +514,7 @@ void PleTable::read_row(uint32_t row, float* out160) const {
     }
     impl_->decode(row, impl_->data + (size_t) row * impl_->rb, out160);
     impl_->bytes_read += impl_->rb;
+    impl_->note(&row, 1);
 }
 
 bool PleTable::issue(const uint32_t* rows16) {
@@ -520,6 +549,7 @@ bool PleTable::collect(float* out2560, std::string& err) {
         for (int h = 0; h < PLE_N_HEADS; ++h)
             impl_->decode(impl_->rows[h], impl_->raw + (size_t) h * impl_->rb, out2560 + (size_t) h * impl_->hd);
         impl_->bytes_read += (uint64_t) PLE_N_HEADS * impl_->rb;
+        impl_->note(impl_->rows, PLE_N_HEADS);
         return true;
     }
     for (int h = 0; h < PLE_N_HEADS; ++h) read_row(impl_->rows[h], out2560 + (size_t) h * impl_->hd);
@@ -581,6 +611,7 @@ bool PleTable::gather_rows(const uint32_t* rows, size_t n_tokens, float* out, st
         if (!impl_->reader.collect(ticket, err)) return false;
         for (size_t i = 0; i < n; ++i) impl_->decode(rows[i], raw.data() + i * impl_->rb, out + i * impl_->hd);
         impl_->bytes_read += (uint64_t) n * impl_->rb;
+        impl_->note(rows, n);
         return true;
     }
     if ((impl_->locked || impl_->reader.ram_staged()) && impl_->data != nullptr && n >= 1024) {
@@ -595,6 +626,7 @@ bool PleTable::gather_rows(const uint32_t* rows, size_t n_tokens, float* out, st
             }
         }, &ctx, (n + kChunk - 1) / kChunk);
         impl_->bytes_read += (uint64_t) n * impl_->rb;
+        impl_->note(rows, n);
         return true;
     }
     constexpr size_t kStep = 256;
@@ -648,6 +680,7 @@ bool PleTable::gather_batch(const uint32_t* rows, size_t n_tokens, float* out, s
         for (size_t i = 0; i < n; ++i)
             impl_->decode(impl_->prefetch_keys[i], impl_->prefetch_raw + i * impl_->rb, out + i * impl_->hd);
         impl_->bytes_read += (uint64_t) n * impl_->rb;
+        impl_->note(rows, n);
         return true;
     }
     wait_prefetches();
@@ -656,6 +689,25 @@ bool PleTable::gather_batch(const uint32_t* rows, size_t n_tokens, float* out, s
 
 void PleTable::set_injected_delay_us(double us) { impl_->reader.set_injected_delay_us(us); }
 void PleTable::rearm_keepalive() { impl_->reader.rearm_keepalive(); }
+
+std::string PleTable::stats_line() const {
+    if (!is_open() || !impl_->touched) return {};
+    const bool direct = impl_->mode == PleIo::Direct && impl_->reader.is_open();
+    basalt::ngram::ReaderStats s;
+    if (direct) s = impl_->reader.snapshot();
+    char buf[600];
+    std::snprintf(buf, sizeof buf,
+                  "XPLE v=1 mode=%s rows=%llu bytes=%llu pages=%llu/%llu page_bytes=4096 table_bytes=%llu req=%llu hits=%llu "
+                  "reads=%llu read_bytes=%llu wait_us=%.0f p50_us=%.0f p99_us=%.0f cache=%llu/%llu\n",
+                  direct ? "direct" : "ram", (unsigned long long) impl_->rows_read.load(),
+                  (unsigned long long) impl_->bytes_read.load(), (unsigned long long) impl_->pages_touched.load(),
+                  (unsigned long long) impl_->n_pages, (unsigned long long) (impl_->n_rows * (uint64_t) impl_->rb),
+                  (unsigned long long) s.requests, (unsigned long long) s.cache_hits, (unsigned long long) s.reads,
+                  (unsigned long long) s.bytes, s.wait_us, direct ? s.percentile(0.5) : 0.0, direct ? s.percentile(0.99) : 0.0,
+                  (unsigned long long) (direct ? impl_->reader.cache_size() : 0),
+                  (unsigned long long) (direct ? impl_->reader.cache_capacity() : 0));
+    return buf;
+}
 
 std::string PleTable::io_report() const {
     if (impl_->mode != PleIo::Direct || !impl_->reader.is_open()) return {};

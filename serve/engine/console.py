@@ -20,7 +20,7 @@ import re
 import threading
 import time
 
-LINES = ("XSLOT ", "XMAP ", "XGAP ")
+LINES = ("XSLOT ", "XMAP ", "XGAP ", "XPLE ")
 HISTORY = 60            # seconds of tokens per window kept per slot
 RATE_SPAN_S = 2.0       # the lookup rates are over the lines of the last seconds
 STALE_S = 2.5           # no line for this long: no window runs (a prompt read, or idle), the rates are 0
@@ -43,6 +43,29 @@ def parse_xslot(line: str) -> tuple[int, dict] | None:
         return int(f[1]), {**counts, "accept": accept}
     except ValueError:
         return None
+
+
+def parse_xple(line: str) -> dict | None:
+    """An XPLE line (the n-gram table's reads since the load) as its fields; None when it is not one."""
+    f = line.split()
+    if len(f) < 3 or f[0] != "XPLE":
+        return None
+    out: dict = {}
+    for item in f[1:]:
+        k, sep, v = item.partition("=")
+        if not sep:
+            return None
+        try:
+            if k == "mode":
+                out[k] = v
+            elif k in ("pages", "cache"):
+                a, _, b = v.partition("/")
+                out[k], out[k + "_total"] = int(a), int(b)
+            else:
+                out[k] = float(v) if "." in v else int(v)
+        except ValueError:
+            return None
+    return out if "rows" in out and "pages" in out else None
 
 
 def parse_xmap(line: str) -> tuple[int, list[int], list[int]] | None:
@@ -112,6 +135,7 @@ class ConsoleLines:
         self.per_s: dict[int, collections.deque] = {}       # slot -> (second, d tokens, d windows)
         self.map: dict | None = None
         self.gap: tuple[dict, float] | None = None       # the latest XGAP and the time it was received
+        self.ple: dict | None = None                     # the latest XPLE
         self._expert_totals = {"vram": 0, "peer": 0, "ram": 0, "ssd": 0}
         self._has_expert_lookups = False
         self._accept_pos: list[list[int]] = []           # [accepted, offered] per 0-based draft position
@@ -129,12 +153,22 @@ class ConsoleLines:
             got = parse_xmap(line)
             if got is not None:
                 self._map(*got, now)
+        elif line.startswith("XPLE "):
+            got = parse_xple(line)
+            if got is not None:
+                with self.lock:
+                    self.ple = got
         else:
             got = parse_xgap(line)
             if got is not None:
                 with self.lock:
                     self.gap = (got, now)
         return True
+
+    def ngram_table(self) -> dict | None:
+        """The n-gram table's reads since the load (the latest XPLE line); None before one."""
+        with self.lock:
+            return dict(self.ple) if self.ple is not None else None
 
     def _slot(self, b: int, c: dict, now: float) -> None:
         with self.lock:

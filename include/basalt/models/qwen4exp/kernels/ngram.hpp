@@ -237,6 +237,8 @@ public:
 
     /// One line of reader statistics (Direct mode), e.g. for --stats. Empty in Mmap mode.
     std::string io_report() const;
+    /// The server console's XPLE line (core/console_extra.hpp): the reads since the load, in both modes; empty when closed.
+    std::string stats_line() const;
     PleIo mode() const;
     /// The table as host memory a device gather can read: false in Direct mode, or for a format with no device decode.
     bool host_view(PleHostView& v) const;
