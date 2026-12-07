@@ -43,32 +43,46 @@ const busyStats = a => stats(a.map(x => x > 0 ? x : null));     // over the samp
 const STEPS = [10, 20, 50, 100, 120, 150, 160, 200, 250, 300, 400, 500, 600, 800, 1000, 1200, 1500, 2000, 3000, 4000, 5000,
   8000, 10000, 16000, 20000, 32000, 50000];
 const nice = v => STEPS.find(s => s >= v * 1.15) || Math.ceil(v * 1.15 / 10000) * 10000;
-// polyline points in a 0..W x 0..100 box; a null sample breaks the line
-function lines(a, y, W = 100) {
+// polyline points in a 0..W x 0..100 box; a null sample breaks the line. `lead`: the oldest sample sits one step left
+// of the box, so a chart that slides in from the right (slideG) has no gap at its left edge
+function lines(a, y, W = 100, lead = false) {
   const out = []; let cur = [];
+  const k = lead ? 1 : 0, span = a.length - 1 - k;
   a.forEach((v, i) => {
     if (v == null) { if (cur.length) out.push(cur); cur = []; return; }
-    cur.push(`${(i / (a.length - 1) * W).toFixed(2)},${y(v).toFixed(2)}`);
+    cur.push(`${((i - k) / span * W).toFixed(2)},${y(v).toFixed(2)}`);
   });
   if (cur.length) out.push(cur);
-  return out.map(c => c.length === 1 ? [c[0], c[0].replace(/^[\d.]+/, x => String(+x + .01))] : c);
+  return out.map(c => c.length === 1 ? [c[0], c[0].replace(/^-?[\d.]+/, x => String(+x + .01))] : c);
 }
 const poly = (pts, attrs) => `<polyline points="${pts.join(" ")}" fill="none" vector-effect="non-scaling-stroke" stroke-linejoin="round" ${attrs}/>`;
 const area = (pts, fill) => `<polygon points="${pts[0].split(",")[0]},100 ${pts.join(" ")} ${pts[pts.length - 1].split(",")[0]},100" fill="${fill}"/>`;
 const baseLine = `<line x1="0" y1="100" x2="100" y2="100" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
 let gid = 0;
-// (nyx) smooth charts: a chart's lines sit in a group; a redrawn chart (a new sample came in on the right) starts one
-// sample to the right and glides to its place over the time since the last redraw, so the line scrolls, not jumps
+// (nyx) smooth charts: a chart's lines sit in a group that scrolls left at a steady pace. A redrawn chart (a new sample
+// came in on the right) starts where the old one was on screen - one sample further right, plus whatever the old one
+// still had to go - and glides to its place over about the time between snapshots. The snapshots do not come evenly
+// while the engine works, so starting every chart from exactly one sample (as before) made the line jump back or stand.
 const slideG = (a, inner) => `<g class="sl" data-n="${a.length}">${inner}</g>`;
-let slidAt = 0;
+const SL = { t0: 0, dur: 1000, from: 0, avg: 1000, last: 0, snap: false };
 function slideCharts() {
-  const now = performance.now(), dt = clamp(now - slidAt, 200, 2500), first = !slidAt;
-  slidAt = now;
-  document.querySelectorAll("g.sl:not([data-on])").forEach(g => {
+  const fresh = document.querySelectorAll("g.sl:not([data-on])");
+  const now = performance.now();
+  let rem = SL.t0 ? SL.from * (1 - clamp((now - SL.t0) / SL.dur, 0, 1)) : 0, left = Math.max(0, SL.t0 + SL.dur - now);
+  if (SL.snap && fresh.length) {
+    if (SL.last) SL.avg = clamp(SL.avg * .7 + (now - SL.last) * .3, 300, 3000);
+    const first = !SL.last;
+    SL.last = now;
+    SL.from = rem = first ? 0 : Math.min(rem + 1, 2.5);
+    SL.dur = left = SL.avg * 1.05;   // a little over the gap: the line is still moving when the next sample comes
+    SL.t0 = now;
+  }
+  SL.snap = false;
+  fresh.forEach(g => {
     g.setAttribute("data-on", "");
     const n = +g.dataset.n;
-    if (first || !(n > 1) || !g.animate) return;
-    g.animate([{ transform: `translateX(${(100 / (n - 1)).toFixed(3)}px)` }, { transform: "translateX(0px)" }], { duration: dt, easing: "linear" });
+    if (rem < .01 || left < 16 || !(n > 2) || !g.animate) return;
+    g.animate([{ transform: `translateX(${(rem * 100 / (n - 2)).toFixed(3)}px)` }, { transform: "translateX(0px)" }], { duration: left, easing: "linear" });
   });
 }
 // (nyx) a figure that runs to its new value instead of switching: el holds <span class="n"></span> and its unit
@@ -97,7 +111,7 @@ function tweenNum(el, v, show, unit) {
 // a hardware chart: filled line between lo and hi; `limit` draws a dashed line at the top
 function sbChart(a, lo, hi, accent, limit) {
   const id = `sbg${++gid}`, tint = accent ? "255,122,61" : "154,164,173";
-  const segs = lines(a, v => clamp(100 - (v - lo) / (hi - lo) * 100, 1, 99));
+  const segs = lines(a, v => clamp(100 - (v - lo) / (hi - lo) * 100, 1, 99), 100, true);
   return `<div class="sb-ch"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1">`
     + `<stop offset="0" stop-color="rgba(${tint},.16)"/><stop offset="1" stop-color="rgba(${tint},.02)"/></linearGradient></defs>${baseLine}`
     + (limit ? `<line x1="0" y1="1" x2="100" y2="1" stroke="var(--basalt-500)" stroke-width="1" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>` : "")
@@ -105,7 +119,7 @@ function sbChart(a, lo, hi, accent, limit) {
     + `</svg></div>`;
 }
 function spark(a, max) {
-  const segs = lines(a, v => 100 - Math.min(v, max) / max * 96 - 2);
+  const segs = lines(a, v => 100 - Math.min(v, max) / max * 96 - 2, 100, true);
   return `<div class="spark"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${baseLine}`
     + slideG(a, segs.map(p => area(p, "rgba(154,164,173,.08)") + poly(p, `stroke="var(--fg-2)" stroke-width="1.4"`)).join("")) + `</svg></div>`;
 }
@@ -115,7 +129,7 @@ function miniChart(a, color, fill, shown) {
   const max = nice(Math.max(40, num(shown) ? shown : 0, ...a.filter(num)));
   const y = v => 100 - 3 - Math.min(v, max) / max * 90;
   return `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${baseLine}`
-    + slideG(a, lines(a, y).map(p => area(p, fill) + poly(p, `stroke="${color}" stroke-width="1.6"`)).join("")) + `</svg><span class="tk">${tick(max)}</span>`;
+    + slideG(a, lines(a, y, 100, true).map(p => area(p, fill) + poly(p, `stroke="${color}" stroke-width="1.6"`)).join("")) + `</svg><span class="tk">${tick(max)}</span>`;
 }
 
 /* ---- top bar ---- */
@@ -1147,7 +1161,7 @@ function stream(path, receive, status) {
   return connect;
 }
 const connectState = stream(() => "api/state/stream", data => {
-  M = data; settle(M.models || [], true); $("#auth").hidden = true; draw();
+  M = data; SL.snap = true; settle(M.models || [], true); $("#auth").hidden = true; draw();
 }, state => {
   if (state === "locked" || state === "offline") {
     $("#auth").hidden = state !== "locked"; M = null;

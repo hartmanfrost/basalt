@@ -103,8 +103,11 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100
 .hero { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 56px; row-gap: 22px; padding: 24px 0 22px; align-content: start; }
 /* decode and prefill share two rows (head, chart) so the charts start and end level; the expert map spans both */
 /* decode and prefill: a low strip each, the figure on the left and its chart beside it */
-.col.dec, .col.pc { grid-row: 2; display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 32px; align-items: end; }
-.col.dec .sub, .col.pc .sub { margin-top: 8px; max-width: 42ch; }
+/* the figure's column has a fixed width: sized by its content, the chart beside it changed width (and jumped) whenever the label or the figure did */
+.col.dec, .col.pc { grid-row: 2; display: grid; grid-template-columns: 300px minmax(0, 1fr); column-gap: 32px; align-items: end; }
+.col.dec .hd, .col.pc .hd { min-width: 0; }
+.col.dec .sub, .col.pc .sub { margin-top: 8px; max-width: 100%; }
+.col.dec .v, .col.pc .v { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .col.exp { grid-column: 1 / -1; grid-row: 1; }
 .sub { margin-top: 14px; font: 400 12px/1.4 var(--font-mono); color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .col { display: flex; flex-direction: column; min-width: 0; }
