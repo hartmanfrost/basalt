@@ -196,6 +196,8 @@ function fullLayout(N, W, g = 1) {
   let c = [128, 256, 512].find(k => N % k === 0 && N / k >= 16 && N / k <= 64 && W / (k + .5) - g >= 2.5);
   if (!c) c = Math.max(8, Math.min(Math.round(Math.sqrt(N * 6)), Math.floor(W / (2.5 + g) - .5)));
   c = Math.max(8, Math.round(c / MAP_SCALE));
+  // every row full: the nearest count below that divides the cells (a little larger cells), when one is close
+  for (let k = c; k >= c * .8; k--) if (N % k === 0) { c = k; break; }
   const w = W / (c + .5) - g;
   return { c, r: Math.ceil(N / c), w, h: w * 1.1547 };
 }
