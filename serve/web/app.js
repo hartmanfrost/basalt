@@ -401,12 +401,16 @@ function buildMap(N) {
   return true;
 }
 // (nyx) the full map's cells: each has a level between 0 (unused) and 1 that rises to its target within a moment
-// when the expert is looked up and falls back with the time constant MAP_FADE_S once it is not, a frame at a time.
+// when the expert is looked up and falls back with the a time constant between MAP_FADE_MAX_S and MAP_FADE_MIN_S once it is not, a frame at a time.
 // The cells are drawn by the GPU, all in one call (WebGL 2: an instanced quad a cell, the hexagon cut in the fragment
 // shader): painting ten thousand paths a frame on a 2D canvas takes longer than a frame and the page stutters while the
 // engine works.  Without WebGL 2 the 2D canvas stays, in 32 brightness steps so that few cells are painted a frame.
 const CM = { N: 0, g: null, gl: null, R: 0, xy: null, lvl: null, tgt: null, tier: null, miss: null, q: null, kind: null, col: [], rgb: [], bg: "", accent: "", raf: 0, t: 0, dirty: false };
-const MAP_RISE_S = .09, MAP_FADE_S = .15, MAP_DIM = .09, MAP_STEPS_2D = 32;
+// The fade follows how lit the whole map is: the mean brightness of all cells, 0 (dark) to 1 (every cell white), takes
+// the time constant from MAP_FADE_MAX_S down to MAP_FADE_MIN_S, so a few lookups linger long enough to be seen and a
+// busy map does not smear into a solid field. The constant itself is eased (MAP_FADE_EASE_S), or it would flicker.
+const MAP_FADE_MAX_S = 1.5, MAP_FADE_MIN_S = .1, MAP_FADE_EASE_S = .25;
+const MAP_RISE_S = .09, MAP_DIM = .09, MAP_STEPS_2D = 32;
 // a custom property's colour as [r, g, b] (0..255), whatever notation the stylesheet uses
 function cssRgb(name) {
   const probe = document.createElement("i");
@@ -483,8 +487,10 @@ function mapFrame(ts) {
   if ((!CM.g && !CM.gl) || !CM.N) return;
   const dt = clamp((ts - CM.t) / 1000 || .016, 0, .25);
   CM.t = ts;
-  const up = 1 - Math.exp(-dt / MAP_RISE_S), dn = Math.exp(-dt / MAP_FADE_S), gl = CM.gl;
-  let busy = false, moved = CM.dirty;
+  const want = MAP_FADE_MAX_S + (MAP_FADE_MIN_S - MAP_FADE_MAX_S) * clamp(CM.fill || 0, 0, 1);
+  CM.fade = CM.fade ? CM.fade + (want - CM.fade) * (1 - Math.exp(-dt / MAP_FADE_EASE_S)) : want;
+  const up = 1 - Math.exp(-dt / MAP_RISE_S), dn = Math.exp(-dt / CM.fade), gl = CM.gl;
+  let busy = false, moved = CM.dirty, lit = 0;
   for (let i = 0; i < CM.N; i++) {
     let l = CM.lvl[i];
     const t = CM.tgt[i];
@@ -497,10 +503,12 @@ function mapFrame(ts) {
       moved = true;
       if (l !== CM.tgt[i]) busy = true;
     }
+    lit += l;
     if (gl) continue;
     const q = Math.round(l * MAP_STEPS_2D) + CM.tier[i] * 1000 + CM.miss[i] * 8000;
     if (q !== CM.q[i]) { CM.q[i] = q; mapCell(i, Math.round(l * MAP_STEPS_2D) / MAP_STEPS_2D); }
   }
+  CM.fill = lit / CM.N;
   if (gl && moved) {
     if (CM.dirty) {
       for (let i = 0; i < CM.N; i++) CM.kind[i] = CM.tier[i] + 4 * CM.miss[i];
