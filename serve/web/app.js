@@ -189,11 +189,13 @@ function mapLayout(N, W, H, g = 2) {
   return best || { c: 40, r: Math.ceil(N / 40), w: 8, h: 9.2 };
 }
 // every expert as a cell (a map of more cells than the sample used to hold): the cells span the map's width and the map
-// takes the height they need (the page scrolls). Rows of 128, 256 or 512 cells when the count divides, so the layers
-// start at a row's left edge: the fewest cells a row, the largest cells, that keep the map to 96 rows
+// takes the height they need (the page scrolls). The cells are MAP_SCALE times those of a row a layer (128, 256 or
+// 512 experts a row when the count divides), so a layer runs over about MAP_SCALE rows
+const MAP_SCALE = 1.5;
 function fullLayout(N, W, g = 1) {
-  let c = [128, 256, 512].find(k => N % k === 0 && N / k >= 16 && N / k <= 96 && W / (k + .5) - g >= 2.5);
+  let c = [128, 256, 512].find(k => N % k === 0 && N / k >= 16 && N / k <= 64 && W / (k + .5) - g >= 2.5);
   if (!c) c = Math.max(8, Math.min(Math.round(Math.sqrt(N * 6)), Math.floor(W / (2.5 + g) - .5)));
+  c = Math.max(8, Math.round(c / MAP_SCALE));
   const w = W / (c + .5) - g;
   return { c, r: Math.ceil(N / c), w, h: w * 1.1547 };
 }
