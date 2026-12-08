@@ -373,7 +373,7 @@ function buildMap(N) {
       const row = Math.floor(i / c), col = i % c;
       CM.xy[2 * i] = ox + w / 2 + col * sx + (row % 2 ? sx / 2 : 0); CM.xy[2 * i + 1] = oy + h / 2 + row * sy;
     }
-    if (CM.N !== N) { CM.N = N; CM.lvl = new Float32Array(N); CM.tgt = new Float32Array(N); CM.tier = new Uint8Array(N); CM.miss = new Uint8Array(N); CM.q = new Uint16Array(N); CM.kind = new Float32Array(N); }
+    if (CM.N !== N) { CM.hot = false; CM.N = N; CM.lvl = new Float32Array(N); CM.tgt = new Float32Array(N); CM.tier = new Uint8Array(N); CM.miss = new Uint8Array(N); CM.q = new Uint16Array(N); CM.kind = new Float32Array(N); }
     CM.q.fill(65535);   // every cell is painted again
     CM.rgb = ["--t-vram", "--t-peer", "--t-cpu", "--warn", "--bg", "--accent"].map(cssRgb);
     CM.col = CM.rgb.slice(0, 4).map(v => `rgb(${v.join(",")})`);
@@ -496,8 +496,8 @@ function mapFrame(ts) {
   const up = 1 - Math.exp(-dt / MAP_RISE_S), dn = Math.exp(-dt / CM.fade), gl = CM.gl;
   let busy = false, moved = CM.dirty, lit = 0;
   for (let i = 0; i < CM.N; i++) {
-    let l = CM.lvl[i];
-    const t = CM.tgt[i];
+    let l = CM.lvl[i], t = CM.tgt[i];
+    if (CM.hot && t > 0 && l >= t) t = CM.tgt[i] = 0;   // a flash that is already at its height (set while the stream was away) fades too
     if (l !== t) {
       if (l < t) {
         l += (t - l) * up;
@@ -1313,7 +1313,12 @@ const connectState = stream(() => "api/state/stream", data => {
     setState("offline", state === "locked" ? "Locked" : "Offline");
   }
 }, { fresh: 4000 });
-const connectMap = stream(() => "api/map/stream", mapHot, state => { if (state !== "live") CM.hot = false; }, { idle: true });
+// Once the engine's lookups came, the snapshots never set the levels again for this map: their counts are the last
+// busy second's and stand still while the engine is idle, so going back to them (the stream rests while the tab is
+// hidden, or reconnects) lit cells that then never faded. A stream that is away just lets every cell fade.
+const connectMap = stream(() => "api/map/stream", mapHot, state => {
+  if (state !== "live" && CM.hot && CM.tgt) { CM.tgt.fill(0); mapKick(); }
+}, { idle: true });
 let lastLog = null, logInstance = null;
 const connectLogs = stream(() => "api/logs/stream" + (lastLog === null ? "" :
   `?after=${lastLog}&instance=${encodeURIComponent(logInstance)}`), data => {
