@@ -470,7 +470,9 @@ function mapGl(cv, W, H, dpr) {
   gl.viewport(0, 0, cv.width, cv.height);
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   gl.clearColor(0, 0, 0, 0);
-  cv.addEventListener("webglcontextlost", e => { e.preventDefault(); if (CM.gl === gl) { CM.gl = null; mapKey = ""; } });
+  // the browser took the context (a background tab, a GPU reset): "restored" is not promised, so the map is built again
+  // on a new canvas a moment later, or when the tab is next looked at (mapRevive)
+  cv.addEventListener("webglcontextlost", e => { e.preventDefault(); if (CM.gl === gl) { CM.gl = null; mapKey = ""; setTimeout(mapRevive, 1000); } });
   cv.addEventListener("webglcontextrestored", () => { if (M) draw(); });
   CM.gl = gl;
   return true;
@@ -482,6 +484,8 @@ function mapCell(i, l) {
   g.globalAlpha = MAP_DIM + (1 - MAP_DIM) * l; g.fillStyle = CM.col[CM.tier[i]] || CM.col[2]; hex(CM.R); g.fill();
   if (CM.miss[i]) { g.globalAlpha = 1; g.strokeStyle = CM.accent; g.lineWidth = 1.2; hex(CM.R - .6); g.stroke(); }
 }
+function mapRevive() { if (!document.hidden && CM.N && !CM.gl && !CM.g && M) { mapKey = ""; draw(); } }
+document.addEventListener("visibilitychange", mapRevive);
 function mapFrame(ts) {
   CM.raf = 0;
   if ((!CM.g && !CM.gl) || !CM.N) return;
@@ -1248,8 +1252,15 @@ function clearLog(note) {
 }
 
 /* ---- streamed state and logs ---- */
-function stream(path, receive, status) {
-  let controller = null, retry = null, stopped = false;
+// A stream that keeps itself alive. The server writes to each at least every 10 s (a heartbeat when there is nothing
+// to say), so a connection silent for STREAM_SILENT_MS is dead - a laptop that slept, a network that changed, a tab the
+// browser throttled until the server gave up on it - and is opened again; fetch itself never times a stalled body out.
+// Coming back to the tab opens it again at once when it has been silent longer than `fresh` (what the stream normally
+// sends in). `idle: true` closes the stream while the tab is hidden: nobody sees it, and a throttled tab that reads
+// a busy stream slowly only makes the server drop it.
+const STREAM_SILENT_MS = 25000;
+function stream(path, receive, status, { fresh = 12000, idle = false } = {}) {
+  let controller = null, retry = null, stopped = false, last = 0, locked = false, parked = false;
   function cancel() {
     clearTimeout(retry); retry = null;
     controller?.abort(); controller = null;
@@ -1258,6 +1269,8 @@ function stream(path, receive, status) {
   async function connect() {
     cancel();
     if (stopped) return;
+    if (idle && document.hidden) { parked = true; return; }
+    parked = false; locked = false; last = performance.now();
     const own = controller = new AbortController();
     let reader;
     try {
@@ -1265,13 +1278,14 @@ function stream(path, receive, status) {
       const r = await fetch(path(), { signal: own.signal, cache: "no-store",
         headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {} });
       if (own.signal.aborted) return;
-      if (r.status === 401) { status("locked"); return; }
+      if (r.status === 401) { locked = true; status("locked"); return; }
       if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
       reader = r.body.getReader();
       const decoder = new TextDecoder(), parse = createLogParser(data => { receive(data); status("live"); });
       while (!own.signal.aborted) {
         const { value, done } = await reader.read();
         if (done) throw new Error("Connection closed");
+        last = performance.now();
         if (!own.signal.aborted) parse(decoder.decode(value, { stream: true }));
       }
     } catch (e) {
@@ -1283,6 +1297,12 @@ function stream(path, receive, status) {
   }
   window.addEventListener("pagehide", () => { stopped = true; cancel(); });
   window.addEventListener("pageshow", () => { if (stopped) { stopped = false; connect(); } });
+  const silent = ms => !stopped && !locked && (parked || performance.now() - last > ms);
+  setInterval(() => { if (!document.hidden && !retry && silent(STREAM_SILENT_MS)) connect(); }, 5000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { if (idle && !stopped) { cancel(); parked = true; status("connecting"); } }
+    else if (silent(fresh)) connect();
+  });
   return connect;
 }
 const connectState = stream(() => "api/state/stream", data => {
@@ -1292,8 +1312,8 @@ const connectState = stream(() => "api/state/stream", data => {
     $("#auth").hidden = state !== "locked"; M = null;
     setState("offline", state === "locked" ? "Locked" : "Offline");
   }
-});
-const connectMap = stream(() => "api/map/stream", mapHot, state => { if (state !== "live") CM.hot = false; });
+}, { fresh: 4000 });
+const connectMap = stream(() => "api/map/stream", mapHot, state => { if (state !== "live") CM.hot = false; }, { idle: true });
 let lastLog = null, logInstance = null;
 const connectLogs = stream(() => "api/logs/stream" + (lastLog === null ? "" :
   `?after=${lastLog}&instance=${encodeURIComponent(logInstance)}`), data => {
