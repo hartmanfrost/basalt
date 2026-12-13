@@ -2,6 +2,7 @@
 #include "state.hpp"
 #include "sleep_order.hpp"
 #include "basalt/core/console_extra.hpp"
+#include "basalt/core/expert_map.hpp"
 #include "trace_reply.hpp"
 #include "../cli/tokens.hpp"
 
@@ -131,12 +132,34 @@ void Runtime::trace_on_gap(const WindowRecord& rec) {
 
 void Runtime::stats_tick(bool force) {
     gaps_flush();   // after every solo window and every batch round, never inside one
-    if (!stats.due(Clock::now(), force)) return;
+    const Clock::time_point now = Clock::now();
+    std::vector<uint8_t> pair_home;
+    std::vector<uint32_t> lookups;
+    if (!stats.due(now, force)) {
+        // between the full lines: the pairs' lookups alone, for a page that draws them as they happen
+        if (stats.hot_due(now) && expert_pairs(false, pair_home, lookups)) {
+            const std::string hot = stats.hot_line(lookups, now);
+            if (!hot.empty()) {
+                std::fputs(hot.c_str(), stdout);
+                std::fflush(stdout);
+            }
+        }
+        return;
+    }
     std::string out = stats.slot_lines();
     int64_t total = 0;
     std::vector<uint8_t> homes;
     std::vector<uint32_t> routed;
-    if (expert_map(total, homes, routed)) out += ConsoleStats::map_line("experts", total, homes, routed);
+    if (expert_pairs(true, pair_home, lookups)) {
+        // a model that keeps its pairs: the lookups since the last XHOT line, every pair's home, then the 576 cells
+        // with the lookups since the last XMAP line
+        out += stats.hot_line(lookups, now);
+        stats.hot_merge(lookups);
+        out += ConsoleStats::pair_line(pair_home);
+        total = (int64_t) pair_home.size();
+        basalt::core::expert_map_build(pair_home, lookups, homes, routed);
+        out += ConsoleStats::map_line("experts", total, homes, routed);
+    } else if (expert_map(total, homes, routed)) out += ConsoleStats::map_line("experts", total, homes, routed);
     else if (weight_map(total, homes, routed)) out += ConsoleStats::map_line("weights", total, homes, routed);
     out += basalt::core::console_extra_lines();   // the loaded model's own lines (XPLE)
     std::string cards;

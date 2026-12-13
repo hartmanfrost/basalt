@@ -716,6 +716,10 @@ bool Session::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vecto
     return e_.expert_map(total, homes, routed);
 }
 
+bool Session::expert_pairs(bool with_homes, std::vector<uint8_t>& pair_home, std::vector<uint32_t>& lookups) {
+    return e_.expert_pairs(with_homes, pair_home, lookups);
+}
+
 std::string Session::info_words() const { return e_.info_words(); }
 
 }  // namespace basalt::models::qwen4exp::serve

@@ -17,6 +17,7 @@
 // several slots share (a batch round) counts its lookups for each of them.
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <string>
@@ -42,6 +43,7 @@ class ConsoleStats {
 public:
     using Clock = std::chrono::steady_clock;
     static constexpr double kEverySeconds = 0.5;
+    static constexpr double kHotSeconds = 0.02;   ///< the pair map's XHOT lines come this often at most
 
     bool on = false;
 
@@ -92,6 +94,39 @@ public:
         last_ = now;
         return true;
     }
+    /// Whether an XHOT line is due now (kHotSeconds since the last one); never before the server asked.
+    bool hot_due(Clock::time_point now) {
+        if (!on || std::chrono::duration<double>(now - hot_last_).count() < kHotSeconds) return false;
+        hot_last_ = now;
+        return true;
+    }
+    /// The XHOT line of the pairs' lookups since the last one, `XHOT <pair>[:<count>],...` (a count of 1 is left
+    /// out), empty when there were none. The counts are kept for the next XMAP line: hot_merge adds them back.
+    std::string hot_line(const std::vector<uint32_t>& lookups, Clock::time_point now) {
+        hot_last_ = now;
+        if (hot_acc_.size() != lookups.size()) hot_acc_.assign(lookups.size(), 0);
+        std::string s;
+        for (size_t i = 0; i < lookups.size(); ++i) {
+            if (lookups[i] == 0) continue;
+            hot_acc_[i] += lookups[i];
+            s += s.empty() ? "XHOT " : ",";
+            s += std::to_string(i);
+            if (lookups[i] != 1) s += ":" + std::to_string(lookups[i]);
+        }
+        return s.empty() ? s : s + "\n";
+    }
+    /// An XMAP line's counts are those since the last XMAP line: what the XHOT lines in between took goes back in.
+    void hot_merge(std::vector<uint32_t>& lookups) {
+        if (hot_acc_.size() == lookups.size())
+            for (size_t i = 0; i < lookups.size(); ++i) lookups[i] += hot_acc_[i];
+        std::fill(hot_acc_.begin(), hot_acc_.end(), 0u);
+    }
+    /// `XPAIR <total> <homes>`: every pair's home, one digit each (the pair map's colours).
+    static std::string pair_line(const std::vector<uint8_t>& pair_home) {
+        std::string s = "XPAIR " + std::to_string(pair_home.size()) + " ";
+        for (const uint8_t h : pair_home) s += (char) ('0' + (h > 9 ? 9 : h));
+        return s + "\n";
+    }
     /// The XSLOT lines of the slots whose counts moved since the last call.
     std::string slot_lines() {
         std::string out;
@@ -137,6 +172,8 @@ private:
     std::vector<int> round_;
     LookupCounts look0_;
     Clock::time_point last_{};
+    Clock::time_point hot_last_{};
+    std::vector<uint32_t> hot_acc_;   ///< the pairs' lookups the XHOT lines took since the last XMAP line
 };
 
 }  // namespace basalt::program::serve

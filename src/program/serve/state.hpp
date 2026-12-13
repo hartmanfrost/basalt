@@ -196,6 +196,13 @@ public:
         (void) total; (void) homes; (void) routed;
         return false;
     }
+    /// Every (layer, expert) pair on its own, for a page that draws a cell an expert: the pairs' lookups since the last
+    /// call of this (or of expert_map), and with `with_homes` each pair's home (core::ExpertHome). Cheap enough for every
+    /// window without the homes. False for a model that does not keep the pairs.
+    virtual bool expert_pairs(bool with_homes, std::vector<uint8_t>& pair_home, std::vector<uint32_t>& lookups) {
+        (void) with_homes; (void) pair_home; (void) lookups;
+        return false;
+    }
     /// A dense model's weights as the map: `total` bytes of its layers in `kExpertMapCells` equal slices, each one's home
     /// (where most of its bytes live), the counts all 0 (core/expert_map.hpp). False for a model with experts.
     virtual bool weight_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) {

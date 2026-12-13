@@ -534,6 +534,9 @@ public:
     bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override {
         return sessions_[0]->expert_map(total, homes, routed);
     }
+    bool expert_pairs(bool with_homes, std::vector<uint8_t>& pair_home, std::vector<uint32_t>& lookups) override {
+        return sessions_[0]->expert_pairs(with_homes, pair_home, lookups);
+    }
     bool weight_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override {
         return sessions_[0]->weight_map(total, homes, routed);
     }
